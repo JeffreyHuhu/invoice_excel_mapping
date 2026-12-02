@@ -76,9 +76,13 @@ REQUIRED_HEADER_FIELDS = ("invoice_date", "invoice_no", "supplier", "consignee")
 # 帳單本身完全沒有 "TO:" 客戶欄，檔名也沒有集團公司名稱可以頂替：CONSIGNEE 填 N/A
 # 是使用者 2026-11-19 在 VN14_Claude_Code_修改說明.md 確認過的行為 (不是抓錯)，
 # 缺值降為 WARN。帳單上真的有 "TO:" 時仍正常擷取，不受影響。
+# CH03 超捷：空運请款明细/费用确认书本身沒有發票字軌 (使用者 CH03_Claude_Code_修改
+# 說明.md 確認："INVOICE NO | N/A")，INVOICE NO 填 N/A 是帳單本來就沒有，不是抓錯，
+# 缺值降為 WARN (2026-12-02)。
 SUPPLIER_WARN_ONLY_HEADER_FIELDS = {"VINH_HUNG_LONG": {"invoice_no"}, "APL_VN": {"invoice_no"},
                                      "NGUYEN_HUONG": {"invoice_no"},
-                                     "ORIENTAL_MULTIMODAL": {"consignee"}}
+                                     "ORIENTAL_MULTIMODAL": {"consignee"},
+                                     "CH03": {"invoice_no"}}
 
 # 個別供應商另外的必要欄位 (使用者在答案 Excel 提示列標「(必要)」的欄位)：
 # {供應商: {欄位: 缺值時的等級}}。"container_no" 只在整櫃 (材積是「數量X櫃型」) 時才必要。
@@ -209,6 +213,14 @@ SUPPLIER_EXEMPTIONS: Dict[str, set] = {
     # 欄為 -446,040)
     "VINH_HUNG_LONG": {("amount", "AMOUNT_NEGATIVE")},
 }
+
+# 供應商例外：帳單本身完全沒有總額/合計欄位可以勾稽金額，不當作「未勾稽」
+# 拖累成「低」(見下方 _level() 的 NO_TOTAL_AUDIT 規則)。CH03 超捷的空運请款
+# 明细/费用确认书全系列樣本都沒有合計列，查核方式是跟明細本身的加總比對
+# (見 CH03_Claude_Code_修改說明.md)，不是漏做稽核，使用者 2026-12-02 確認
+# 這家供應商另做例外；其他供應商未勾稽仍一律列為「低」(2026-11-12 最高指導
+# 原則，所有供應商都適用，不要套用到新供應商上除非使用者另外確認)。
+SUPPLIER_NO_TOTAL_AUDIT_EXEMPT = {"CH03"}
 
 
 LEVEL_HIGH = "高"
@@ -532,12 +544,14 @@ def _confidence(issues: List[Dict]) -> float:
     return round(max(score, 0.0), 2)
 
 
-def _level(issues: List[Dict], confidence: float) -> str:
+def _level(issues: List[Dict], confidence: float, supplier_key: Optional[str] = None) -> str:
     if any(i["severity"] == ERROR for i in issues):
         return LEVEL_LOW
     # 未勾稽代表金額沒有被查核過，不管其他問題為何都列為「低」
-    # (使用者 2026-11-12 規定，所有供應商適用)
-    if any(i["rule"] == "NO_TOTAL_AUDIT" for i in issues):
+    # (使用者 2026-11-12 規定，所有供應商適用；SUPPLIER_NO_TOTAL_AUDIT_EXEMPT
+    # 列出的供應商帳單本身就沒有總額可以勾稽，不算這條)
+    if supplier_key not in SUPPLIER_NO_TOTAL_AUDIT_EXEMPT and \
+            any(i["rule"] == "NO_TOTAL_AUDIT" for i in issues):
         return LEVEL_LOW
     # 有任何 WARN (含 LLM 擷取的「需人工複查」) 就至少是「中」，才會列入異常清單
     if any(i["severity"] == WARN for i in issues):
@@ -653,7 +667,7 @@ def validate_extraction(
             "invoice_no": group_rows[0].get("invoice_no", NA),
             "issues": issues,
             "confidence": confidence,
-            "level": _level(issues, confidence),
+            "level": _level(issues, confidence, supplier_key),
             "rows": group_rows if rows else [],
         })
     return results
