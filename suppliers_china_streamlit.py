@@ -9,6 +9,8 @@ suppliers_cambodia_streamlit.py。
 跟其他國家供應商共用 suppliers_common_streamlit.py 的工具函式。
 """
 
+import calendar
+import os
 import re
 from typing import Dict, List, Optional
 
@@ -412,4 +414,163 @@ def _ch02_total(text: str) -> Optional[float]:
 register_supplier(
     "CH02", "Ningbo Sailing Logistics Co., Ltd. Shenzhen Branch", detect_ch02, parse_ch02,
     extract_total=_ch02_total,
+)
+
+
+# ===========================================================================
+# 供應商 CH03：东方超捷国际货运代理（深圳）有限公司上海分公司 (超捷)
+# 人民幣 (CNY) 空運请款明细／费用确认书，一個 PDF 多頁、每頁是一個獨立的表
+# ===========================================================================
+#
+# 有 2 種版面，都歸 CH03 (使用者規則文件 CH03_Claude_Code_修改說明.md 確認)：
+# - 舊版 (2025)：只有明細表，沒有 TO:、公司名稱、發貨人欄；表頭有「货代」欄
+#   (值固定「超捷」) 跟「一般贸易注记」欄 (Y/N)。
+# - 新版 (2026)：頁首有「TO:<公司>」、第 2 行公司全名、「费用确认书」；表頭
+#   多了「发货人」「交货日期」欄；2026/10 起還多「总单号」欄，但不再有
+#   「一般贸易注记」欄。
+# 帳單沒有發票號碼、也沒有合計 (稽核只能跟明細加總比對，不實作 extract_total)。
+# 一頁的表裡每一列 (「票」，一個提单号) 都要出 3 筆費用明細 (单证费/地面费/
+# 空运费)，描述照抄中文欄名 (使用者規則文件：中國區照帳單填，中文不翻譯)，
+# 金額 0 或空白的費用不列。
+#
+# 件数 (件) 欄位的排版陷阱：舊版部分樣本因字型間距，被 pdfplumber 讀成中間
+# 帶空格的數字 (例如 "13" 讀成 "1 3.00"、"7" 讀成 "7 .00")，直接去掉空格再
+# 轉數字才是正確的件數 (使用者 ANSWER.xlsx 確認："11.00 1 3.00 Y" 這一列
+# Volume 答案是 "11 KG / 13 件")，用 _ch01_num() 的空白清除邏輯接住，不用
+# 另外寫一套 (CH01 既有的清理規則剛好通用)。
+#
+# INVOICE DATE (檔名月份的最後一天) 跟 on board date (航班日期「mm月dd日」
+# 沒有年份，年份取檔名、月份大於檔名月份時算前一年) 都需要知道檔名的年月，
+# 但 detect_xxx()/parse_xxx() 只吃頁面文字、不吃檔案路徑。用
+# register_supplier(page_text=_ch03_pages) 把檔名年月編碼成一行隱藏標記
+# "[[CH03_YM:yyyy-mm]]" 塞進每頁文字最前面 (跟 Excel 帳單用 SHEET_TEXT_MARK
+# 標記文字段落是同一種做法)，parse_ch03() 再從文字裡把標記讀出來，不用動
+# extract_utils_streamlit.py 共用的檔名月份規則 (那組規則只認英文縮寫跟純數字
+# 年月，不認中文「年」「月」，CH03 自己處理就好，不影響其他供應商)。
+
+_CH03_SUPPLIER = "东方超捷国际货运代理（深圳）有限公司上海分公司"
+_CH03_DEFAULT_CONSIGNEE = "上高裕盛工业有限公司"
+_CH03_FEE_LABELS = ("单证费", "地面费", "空运费")
+
+# 正式檔名是中文「2025年4月」，回歸測試樣本為了符合 run_regression.py 的
+# "sample*.*" 命名慣例、又要保留年月資訊，改用 "sample1_2025-04.pdf" 這種
+# ASCII 寫法 (年月中間的分隔字元跟結尾的「月」都是可選)，兩種都接住。
+_CH03_FILENAME_YM_RE = re.compile(r"(\d{4})(?:年|[-_.])(\d{1,2})月?")
+_CH03_YM_MARKER_RE = re.compile(r"\[\[CH03_YM:(\d{4})-(\d{2})\]\]")
+_CH03_FLIGHT_DATE_RE = re.compile(r"(\d{1,2})月(\d{1,2})日")
+
+# 舊版一列："序号 提单号 厂别 成交方式 毛重 件数 一般贸易注记(Y/N) 货代(超捷)
+# 航班日期 单证费 地面费 空运费"。厂别/成交方式不輸出 (成交方式可能是 FOB、
+# EXW、FOB/FCA，用 \S+ 接住就好，不限定字面值，使用者規則文件確認)。件数
+# 可能被排版拆成帶空格的數字 (見上方說明)，用非貪婪的 [\d.\s]+? 接住，靠後面
+# 必須緊接的 [YN]\s+超捷 擋住不要吃過頭。
+_CH03_OLD_ROW_RE = re.compile(
+    r"^\d+\s+(?P<bl>OPL-\d+)\s+\S+\s+\S+\s+"
+    r"(?P<weight>[\d.]+)\s+(?P<pieces>[\d.\s]+?)\s+[YN]\s+超捷\s+"
+    r"(?P<flight>\d{1,2}月\d{1,2}日)\s+"
+    r"(?P<doc_fee>[\d.]+)\s+(?P<ground_fee>[\d.]+)\s+(?P<air_fee>[\d.]+)\s*$",
+    re.MULTILINE)
+
+# 新版一列："序号 发货人 [总单号] 提单号 厂别 成交方式 毛重 件数 [一般贸易注记]
+# 航班日期 交货日期 单证费 地面费 空运费"。总单号 (2026/10 起才有) 跟一般贸易
+# 注记 (2026/10 起沒有) 都用可選群組接住，一份規則同時吃 2026/01、2026/10
+# 兩種版面。交货日期填 Arrive Date (年份規則同航班日期；使用者 ANSWER.xlsx
+# 提示列指定，跟最上面 markdown 規則文件寫的 "Arrive Date: N/A" 不同，以
+# ANSWER.xlsx 的提示列為準——那是比對用的正確答案，比文件新)。
+_CH03_NEW_ROW_RE = re.compile(
+    r"^\d+\s+(?P<shipper>.+?)\s+"
+    r"(?:(?P<mbl>\d{3}-\d+)\s+)?"
+    r"(?P<bl>OPL-\d+)\s+\S+\s+\S+\s+"
+    r"(?P<weight>[\d.]+)\s+(?P<pieces>[\d.\s]+?)\s+"
+    r"(?:[YN]\s+)?"
+    r"(?P<flight>\d{1,2}月\d{1,2}日)\s+(?P<delivery>\d{1,2}月\d{1,2}日)\s+"
+    r"(?P<doc_fee>[\d.]+)\s+(?P<ground_fee>[\d.]+)\s+(?P<air_fee>[\d.]+)\s*$",
+    re.MULTILINE)
+
+
+def detect_ch03(text: str) -> bool:
+    return "超捷" in text or "东方超捷国际货运代理" in text
+
+
+def _ch03_pages(pdf_path: str) -> List[str]:
+    """逐頁版：把檔名的年月 (例如 'OPL2025年4月請款明细.pdf' 的 2025/4) 編碼
+    成隱藏標記塞進每頁文字最前面，parse_ch03() 靠它算 INVOICE DATE 跟
+    on board date 的年份 (見上方說明)。檔名抓不到年月時原樣回傳 (parse_ch03()
+    那兩個欄位就留空)。"""
+    pages = extract_pages_from_pdf(pdf_path)
+    m = _CH03_FILENAME_YM_RE.search(os.path.basename(pdf_path))
+    if not m:
+        return pages
+    marker = f"[[CH03_YM:{int(m.group(1)):04d}-{int(m.group(2)):02d}]]\n"
+    return [marker + p for p in pages]
+
+
+def _ch03_last_day_of_month(year: int, month: int) -> Optional[str]:
+    return _format_date_en(calendar.monthrange(year, month)[1], month, year)
+
+
+def _ch03_cn_date(raw: Optional[str], base_year: Optional[int], base_month: Optional[int]) -> Optional[str]:
+    """「mm月dd日」沒有年份，年份取檔名年月；月份大於檔名月份時算前一年
+    (例如 OPL2026年1月 的「12月18日」-> 2025/12/18，使用者規則文件確認，
+    on board date 跟 Arrive Date 都適用同一套年份規則，見上方 Arrive Date
+    說明)。"""
+    if base_year is None or not raw:
+        return None
+    m = _CH03_FLIGHT_DATE_RE.match(raw)
+    if not m:
+        return None
+    month, day = int(m.group(1)), int(m.group(2))
+    year = base_year - 1 if month > base_month else base_year
+    return _format_date_en(day, month, year)
+
+
+def parse_ch03(text: str) -> Dict:
+    header: Dict[str, Optional[str]] = {
+        "supplier": _CH03_SUPPLIER,
+        "invoice_no": None,  # 帳單沒有發票號碼 (使用者規則文件確認)
+        "order_no": None,
+        "arrive_date": None,
+        "port_of_loading": None,
+        "port_of_discharge": None,
+        "vessel": None,
+        "container_no": None,
+    }
+
+    to_m = re.search(r"TO:\s*(\S+)", text)
+    header["consignee"] = to_m.group(1) if to_m else _CH03_DEFAULT_CONSIGNEE
+
+    base_year = base_month = None
+    ym_m = _CH03_YM_MARKER_RE.search(text)
+    if ym_m:
+        base_year, base_month = int(ym_m.group(1)), int(ym_m.group(2))
+        header["invoice_date"] = _ch03_last_day_of_month(base_year, base_month)
+
+    is_new = "发货人" in text
+    row_re = _CH03_NEW_ROW_RE if is_new else _CH03_OLD_ROW_RE
+
+    items: List[Dict] = []
+    for m in row_re.finditer(text):
+        overrides = {
+            "bl_no": m.group("bl"),
+            "mbl_no": m.group("mbl") if is_new else None,
+            "onboard_date": _ch03_cn_date(m.group("flight"), base_year, base_month),
+            "arrive_date": _ch03_cn_date(m.group("delivery"), base_year, base_month) if is_new else None,
+            "volume": f'{_ch01_num(m.group("weight"))} KG / {_ch01_num(m.group("pieces"))} 件',
+            "shipper": m.group("shipper").strip() if is_new else None,
+        }
+        for label, raw in zip(_CH03_FEE_LABELS, (m.group("doc_fee"), m.group("ground_fee"), m.group("air_fee"))):
+            amount = _ch01_num(raw)
+            if not amount:
+                continue  # 金額 0 或空白不列 (使用者規則文件確認)
+            item = {"description": label, "amount": amount, "vat": None}
+            item.update(overrides)
+            items.append(item)
+
+    return {"header": header, "items": items or [{"description": None, "amount": None, "vat": None}]}
+
+
+register_supplier(
+    "CH03", "东方超捷国际货运代理（深圳）有限公司上海分公司", detect_ch03, parse_ch03,
+    multi_page=True,
+    page_text=_ch03_pages,
 )
