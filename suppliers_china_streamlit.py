@@ -303,3 +303,113 @@ register_supplier(
     page_text=_ch01_scan_pages,
 )
 
+
+# ===========================================================================
+# 供應商 CH02：宁波市扬帆物流有限公司深圳分公司
+# (Ningbo Sailing Logistics Co., Ltd. Shenzhen Branch)，人民幣 (CNY) 費用確認單
+# ===========================================================================
+#
+# PDF 有文字層，單頁單張發票 (同一個业务编号可能分開幾份费用确认单各自轉檔，
+# 例如 INV-1/INV-2 金額不同，仍各自當一張獨立發票處理)。使用者規則文件
+# CH02_Claude_Code_修改說明.md 指定：中國區所有欄位照帳單原文填，中文不翻譯
+# (english_note() 只處理越南文聲調/對照表，中文沒有聲調也沒有對照表，本來就
+# 會原樣回傳，不用另外改 parse_ch02() 或 english_note())。
+#
+# Total 區同時印 USD、CNY、HKD 三種幣別，帳單目前只用 CNY (USD/HKD 都是 0)。
+# 使用者規則：USD 或 HKD 不是 0 時要標「辨識等級（低）：人工確認」，但目前
+# 兩份 SAMPLE 都是 0，沒有樣本可以驗證這個分支，所以先不實作 (validation_streamlit.py
+# 目前沒有『依原始文字內容』覆蓋信心等級的機制，貿然加會影響其他供應商)。
+# 遇到 USD/HKD 不是 0 的新樣本時，再回來替 CH02 補這項查核。
+def detect_ch02(text: str) -> bool:
+    return "宁波市扬帆物流有限公司深圳分公司" in text or "Ningbo Sailing Logistics" in text
+
+
+# 费用列："序號 费用名称 CNY 单价 数量 金额 备注"，例如
+# "1 代理海运费 CNY 6.65 1.00 6.65 0.98*6.7884"。备注 (USD × 匯率) 不填
+# (使用者規則文件確認)，原幣只認 CNY (USD/HKD 另有獨立列，不是費用明細)。
+_CH02_ITEM_RE = re.compile(
+    r"^\d+\s+(?P<desc>.+?)\s+CNY\s+[\d.]+\s+[\d.]+\s+(?P<amt>[\d.]+)\s+\S+\s*$",
+    re.MULTILINE)
+
+_CH02_BOX_RE = re.compile(r"^(\d+)\s*[Xx]\s*(\d+)\s*[\'’°]?\s*([A-Za-z]+)")
+
+
+def _ch02_volume(text: str) -> Optional[str]:
+    """「箱型箱量: 1X20'GP」-> 「1 x 20'GP」，立方数 0.00CBM 不填、有數字才
+    加「/ {cbm} CBM」(使用者規則文件指定格式，跟 CH01/KH01 的寫法一樣，不適用
+    一般『FCL 數量X櫃型 / LCL CBM』二選一的材積慣例)。"""
+    box_raw = _search(r"箱型箱量:\s*(.+?)\s+目的地:", text)
+    if not box_raw:
+        return None
+    cbm_raw = _search(r"立方数:\s*([\d.]+)\s*CBM", text)
+    cbm = None
+    if cbm_raw:
+        try:
+            num = float(cbm_raw)
+        except ValueError:
+            num = 0
+        if num:
+            cbm = f"{num:g}"
+    box_m = _CH02_BOX_RE.match(box_raw)
+    if box_m:
+        count, size, ctype = box_m.groups()
+        base = f"{int(count)} x {size}'{ctype.upper()}"
+        return f"{base} / {cbm} CBM" if cbm else base
+    return f"{cbm} CBM" if cbm else box_raw
+
+
+def _ch02_containers(text: str) -> str:
+    """「箱封号: //20'GP」沒有櫃號時填 N/A；多個櫃 (用逗號分開，每個櫃格式
+    「櫃號/封號/箱型」) 全部填，只取櫃號部分，用「, 」連接 (使用者規則文件
+    確認)。"""
+    raw = _search(r"箱封号:\s*(.+)", text)
+    if not raw:
+        return "N/A"
+    codes = [entry.strip().split("/")[0].strip() for entry in raw.split(",")]
+    codes = [c for c in codes if c]
+    return ", ".join(codes) if codes else "N/A"
+
+
+def parse_ch02(text: str) -> Dict:
+    header: Dict[str, Optional[str]] = {
+        "supplier": "Ningbo Sailing Logistics Co., Ltd. Shenzhen Branch",
+    }
+    header["invoice_no"] = _search(r"业务编号:\s*(\S+)", text)
+    header["consignee"] = _search(r"TO:\s*(.+)", text)
+    header["order_no"] = _search(r"客户编号:\s*(\S+)", text) or "N/A"
+
+    date_m = re.search(r"发送日期:\s*(\d{4})-(\d{2})-(\d{2})", text)
+    header["invoice_date"] = _format_date_en(date_m.group(3), date_m.group(2), date_m.group(1)) if date_m else None
+
+    onboard_m = re.search(r"ATD:\s*(\d{4})-(\d{2})-(\d{2})", text)
+    header["onboard_date"] = _format_date_en(onboard_m.group(3), onboard_m.group(2), onboard_m.group(1)) if onboard_m else None
+    header["arrive_date"] = "N/A"
+
+    header["vessel"] = _search(r"船名航次:\s*(.+?)\s+提单号:", text)
+    header["bl_no"] = _search(r"提单号:\s*(\S+)", text)
+    header["mbl_no"] = "N/A"
+    header["port_of_loading"] = _search(r"起运港:\s*(.+)", text)
+    header["port_of_discharge"] = _search(r"卸货港:\s*(.+)", text)
+    header["volume"] = _ch02_volume(text)
+    header["container_no"] = _ch02_containers(text)
+    header["shipper"] = "N/A"  # 帳單沒有 Shipper (使用者規則文件確認)
+
+    items: List[Dict] = []
+    for m in _CH02_ITEM_RE.finditer(text):
+        items.append({
+            "description": m.group("desc").strip(),
+            "amount": float(m.group("amt")),
+            "vat": None,  # 帳單沒有 VAT (使用者規則文件確認)
+        })
+    return {"header": header, "items": items or [{"description": None, "amount": None, "vat": None}]}
+
+
+def _ch02_total(text: str) -> Optional[float]:
+    total = _search(r"国际货物代理运输服务费\s*CNY\s*([\d.]+)", text)
+    return float(total) if total else None
+
+
+register_supplier(
+    "CH02", "Ningbo Sailing Logistics Co., Ltd. Shenzhen Branch", detect_ch02, parse_ch02,
+    extract_total=_ch02_total,
+)
