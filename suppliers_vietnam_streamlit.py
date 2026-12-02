@@ -5682,9 +5682,22 @@ def detect_oriental_multimodal(text: str) -> bool:
     # OCR 常把 "ORIENTAL" 認錯 (CRIENTAL/ORTENTAL)，上面幾個關鍵字因此都抓不到；
     # "LOGISTICS MULTIMODAL TRANSPORT COMPANY LIMITED" 是純英文、沒有聲調符號，OCR
     # 比較不會認錯，當最後一道防線。字軌 "C26TOD" 前面原本要求有數字開頭 (發票號碼
-    # "1-C26TOD-xxx")，這裡放寬成數字可有可無，再接住一些樣本
-    return ("ORIENTAL LOGISTICS MULTIMODA" in norm or "DA PHUONG THUC PHUONG DONG" in norm
-            or "VAN TAI DA PHUONG THUC" in norm or re.search(r"(?:\d-?)?C\d{2}TOD\b", norm) is not None
+    # "1-C26TOD-xxx")，這裡放寬成數字可有可無，再接住一些樣本。
+    # 越南文拼法/發票符號：公司名稱以外的訊號，不會出現在其他公司的文件裡，
+    # 維持無條件信任
+    if ("DA PHUONG THUC PHUONG DONG" in norm or "VAN TAI DA PHUONG THUC" in norm
+            or re.search(r"(?:\d-?)?C\d{2}TOD\b", norm) is not None):
+        return True
+    # 公司全名 (英文或越南文拼法，含「最後一道防線」)：純粹的公司名稱可能是
+    # 夾帶的其他文件裡提到的第三方 (例如空運提單上印的是另一家越南承運商的
+    # 全名，剛好跟這個關鍵字一樣，連「ORIENTAL LOGISTICS MULTIMODA」這個
+    # 片段都對得到)，不是真的 VN14 帳單本身。排除「同一份文字裡也出現中國
+    # CH01 SALEM/ORIENTAL LOGISTICS GROUP 頁首」的情況 (2026-11-30 中國 OPL
+    # 月結單樣本：夾帶的 AWB 附件頁被誤判成 VN14，見
+    # suppliers_china_streamlit.py CH01)。
+    if "SALEM LOGISTICS COMPANY LTD" in norm or "ORIENTAL LOGISTICS GROUP LTD" in norm:
+        return False
+    return ("ORIENTAL LOGISTICS MULTIMODA" in norm
             or "LOGISTICS MULTIMODAL TRANSPORT COMPANY LIMITED" in norm)
 
 

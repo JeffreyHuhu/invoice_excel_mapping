@@ -12,8 +12,11 @@ suppliers_cambodia_streamlit.py。
 import re
 from typing import Dict, List, Optional
 
-from extract_utils_streamlit import register_supplier
-from suppliers_common_streamlit import _search, _format_date_en_from_month_name
+from extract_utils_streamlit import (
+    register_supplier, extract_pages_from_pdf, _scanned_page_indexes, _ocr_page_with_psm,
+    _page_balances, _page_header_complete, _choose_page_variant, SUPPLIER_REGISTRY,
+)
+from suppliers_common_streamlit import _search, _format_date_en_from_month_name, _format_date_en
 
 
 # ===========================================================================
@@ -48,6 +51,18 @@ from suppliers_common_streamlit import _search, _format_date_en_from_month_name
 # ("21. 050"、"4, 300. 00")，小數點偶爾被認成逗點 ("44, 65" 應為 "44.65")，
 # 扣款金額前面的負號偶爾被認成波浪號 ("~300. 00" 應為 "-300.00")。
 # _ch01_num() 統一處理這些雜訊，不要另外在各欄位各寫一套清理。
+#
+# 一份 PDF 常是好幾張發票合併成一份月結單 (同一個客戶/HBL 常拆成好幾張
+# 各收不同費用的發票，一頁一張；少數發票費用列太多，印到下一頁才印完，
+# 下一頁頁首會寫「Page: 2/2」而不是「Page: 1/1」，但 NAME & ADDRESS/INVOICE
+# NO/HBL INFO 等表頭仍整段重印，各頁各自呼叫 detect_ch01()/parse_ch01() 就
+# 能各自判斷、各自抓到完整表頭，不需要額外的跨頁補值 (2026-11-30 黃江裕祥
+# 月結單樣本確認)。用 register_supplier(multi_page=True) 逐頁處理。
+#
+# multi_page 供應商不會走 invoice_text() 裡的 ocr_psm 覆寫邏輯 (那是給單頁
+# 發票用的，見 extract_utils_streamlit.supplier_pages())，掃描頁要自己用
+# page_text=_ch01_scan_pages 逐頁重新 OCR，沿用跟單頁版一樣的「金額稽核 +
+# 表頭完整」雙重驗證 (_choose_page_variant())。
 
 
 def detect_ch01(text: str) -> bool:
@@ -123,13 +138,36 @@ _CH01_HBL_RE = re.compile(
 _CH01_BOX_RE = re.compile(r"^(\d+)\s*X\s*(\d+)\s*[\'’°]?\s*([A-Z]+)")
 
 # 到達日 (ETA) 可能空白 (沒有印日期，照原文填 N/A)，日期前後的連字號掃描頁
-# 偶爾被 OCR 認成全角/em dash，一律用 _DASH 類別接住。
+# 偶爾被 OCR 認成全角/em dash，一律用 _DASH 類別接住。日期的「日」(1~2 位數)
+# 掃描頁偶爾被 OCR 認成形似的字母 ("01" 讀成 "Q1"／"Ol")，用 _DAY 類別接住，
+# 比對到之後用 _ch01_fix_day() 換回數字再剖析 (2026-11-30 答案)。
 _DASH = r"[-‐‑‒–—―]"
+_DAY = r"[\dOoQIl]{1,2}"
+# 標籤跟值之間的「:」掃描頁偶爾被 OCR 認成「-」或「>」("ISSUE DATE - Q1-Apr-2026"、
+# "JOB NO > SP26090005")，所有「LABEL<SEP>值」的搜尋都用這個類別接住
+# (2026-11-30 答案)。
+_SEP = r"\s*[:>\-]\s*"
+_CH01_DAY_FIX = str.maketrans({"O": "0", "o": "0", "Q": "0", "I": "1", "l": "1"})
+
+
+def _ch01_fix_day(s: str) -> str:
+    return s.translate(_CH01_DAY_FIX)
+
+
+def _ch01_date(m: Optional[re.Match]) -> Optional[str]:
+    """_CH01_DATE_RE 的 match (day, mon, year) -> 'DD Mon YYYY'，day 先用
+    _ch01_fix_day() 換掉形似數字的字母。"""
+    if not m:
+        return None
+    day, mon, year = m.groups()
+    return _format_date_en_from_month_name(_ch01_fix_day(day), mon, year)
+
+
 _CH01_PORT_RE = re.compile(
-    rf"PORT OF LOADING/ETD\s*:\s*(?P<pol>.+?)\s*/\s*\d{{1,2}}{_DASH}[A-Za-z]{{3}}{_DASH}\d{{4}}\s+"
-    rf"PORT OF DISCHARGE/ETA\s*:\s*(?P<pod>.+?)"
-    rf"(?:\s*/\s*(?P<arrive>\d{{1,2}}{_DASH}[A-Za-z]{{3}}{_DASH}\d{{4}}))?(?=\n|$)")
-_CH01_DATE_RE = re.compile(rf"(\d{{1,2}}){_DASH}([A-Za-z]{{3}}){_DASH}(\d{{4}})")
+    rf"PORT OF LOADING/ETD{_SEP}(?P<pol>.+?)\s*/\s*{_DAY}{_DASH}[A-Za-z]{{3}}{_DASH}\d{{4}}\s+"
+    rf"PORT OF DISCHARGE/ETA{_SEP}(?P<pod>.+?)"
+    rf"(?:\s*/\s*(?P<arrive>{_DAY}{_DASH}[A-Za-z]{{3}}{_DASH}\d{{4}}))?(?=\n|$)")
+_CH01_DATE_RE = re.compile(rf"({_DAY}){_DASH}([A-Za-z]{{3}}){_DASH}(\d{{4}})")
 
 # 貨櫃號碼：第 1 個在 "CONTAINER:" 這一行，其餘各自一行、每行開頭就是
 # 「4 個字母 + 7 個數字」的標準櫃號 (ISO 6346)，直到不符合格式的下一行
@@ -172,28 +210,34 @@ def parse_ch01(text: str) -> Dict:
         "supplier": ("ORIENTAL LOGISTICS GROUP LTD." if "ORIENTAL LOGISTICS GROUP LTD" in text
                      else "SALEM LOGISTICS COMPANY LTD."),
     }
-    header["invoice_no"] = _search(r"INVOICE NO\s*:\s*(\S+)", text)
+    header["invoice_no"] = _search(rf"INVOICE NO{_SEP}(\S+)", text)
 
-    date_m = re.search(rf"ISSUE DATE\s*:\s*{_CH01_DATE_RE.pattern}", text)
-    header["invoice_date"] = _format_date_en_from_month_name(*date_m.groups()) if date_m else None
+    date_m = re.search(rf"ISSUE DATE{_SEP}{_CH01_DATE_RE.pattern}", text)
+    header["invoice_date"] = _ch01_date(date_m)
 
     # NAME & ADDRESS 公司名稱跨 2 行、跟右欄的 INVOICE NO/ISSUE DATE 疊在
     # 同一行 (雙欄合併)，先取整段再把右欄的字樣拿掉、剩下的字合併成一行。
-    name_m = re.search(r"NAME & ADDRESS:(.*?)CST REF NO", text, re.DOTALL)
+    # 空運版型 (AIR FREIGHT，HAWB INFO/MAWB NO) 的 "CST REF NO" 印在比較後面
+    # (跟 ATTN 疊在同一行)，SALESMAN 欄位 (固定都是 ORIENTAL POWER LOGISTICS
+    # CO LTD，但掃描頁常被 OCR 讀成不同的亂碼) 反而先出現、疊到 CONSIGNEE
+    # 第 2 行後面；用「SALESMAN」標籤本身 (或固定值 ORIENTAL POWER LOGISTI)
+    # 當另一個終止點，取跟 CST REF NO 兩者先出現的那個，海運版型兩者順序
+    # 相反，不受影響 (2026-11-30 答案)。
+    name_m = re.search(r"NAME & ADDRESS:(.*?)(?:CST REF NO|O?RIENTAL POWER LOGISTI|SALESMAN)", text, re.DOTALL)
     if name_m:
-        block = re.sub(r"INVOICE NO\s*:\s*\S+", "", name_m.group(1))
-        block = re.sub(r"ISSUE DATE\s*:\s*\S+", "", block)
+        block = re.sub(rf"INVOICE NO{_SEP}\S+", "", name_m.group(1))
+        block = re.sub(rf"ISSUE DATE{_SEP}\S+", "", block)
         header["consignee"] = " ".join(block.split()) or None
     else:
         header["consignee"] = None
 
-    order_no = _search(r"JOB NO\s*:\s*(\S+)", text)
+    order_no = _search(rf"JOB NO{_SEP}(\S+)", text)
     # 掃描頁 OCR 偶爾把開頭的 "S" 認成節符號 "§" (2026-11-26 答案)
     header["order_no"] = order_no.replace("§", "S") if order_no else None
-    header["vessel"] = _search(r"VESSEL/VOYAGE\s*:\s*(.+?)\s+ON BOARD DATE", text)
+    header["vessel"] = _search(rf"VESSEL/VOYAGE{_SEP}(.+?)\s+ON BOARD DATE", text)
 
-    onboard_m = re.search(rf"ON BOARD DATE\s*:\s*{_CH01_DATE_RE.pattern}", text)
-    header["onboard_date"] = _format_date_en_from_month_name(*onboard_m.groups()) if onboard_m else None
+    onboard_m = re.search(rf"ON BOARD DATE{_SEP}{_CH01_DATE_RE.pattern}", text)
+    header["onboard_date"] = _ch01_date(onboard_m)
 
     header["arrive_date"] = "N/A"
     port_m = _CH01_PORT_RE.search(text)
@@ -202,12 +246,16 @@ def parse_ch01(text: str) -> Dict:
         header["port_of_discharge"] = port_m.group("pod").strip()
         if port_m.group("arrive"):
             arrive_m = _CH01_DATE_RE.match(port_m.group("arrive"))
-            header["arrive_date"] = _format_date_en_from_month_name(*arrive_m.groups()) if arrive_m else "N/A"
+            header["arrive_date"] = _ch01_date(arrive_m) or "N/A"
 
-    # MBL NO 空白時後面緊接著 DESTINATION 標籤 (不是真的號碼)，排除掉
-    header["mbl_no"] = _search(r"MBL NO\s*:\s*(?!DESTINATION)(\S+)", text) or "N/A"
+    # MBL NO 空白時後面緊接著 DESTINATION 標籤 (不是真的號碼)，排除掉。標籤
+    # 本身掃描頁偶爾被 OCR 認錯 ("MBL" 讀成 "VBL"／"VBI.")，用字母類別接住
+    # (2026-11-30 答案)。
+    header["mbl_no"] = _search(rf"[MV]B[LI]\.?\s*NO{_SEP}(?!DESTINATION)(\S+)", text) or "N/A"
     bl_m = _CH01_HBL_RE.search(text)
-    header["bl_no"] = (bl_m.group("bl") + (bl_m.group("blext") or "")) if bl_m else None
+    # 單字中間的連字號掃描頁偶爾被 OCR 認成全角/em dash 甚至無法顯示的符號
+    # ("CES—2602000056")，一律還原成標準 "-" (2026-11-30 答案)。
+    header["bl_no"] = (re.sub(_DASH, "-", bl_m.group("bl") + (bl_m.group("blext") or ""))) if bl_m else None
     header["container_no"] = _ch01_containers(text)
     header["volume"] = _ch01_volume(text)
     header["shipper"] = "N/A"  # 帳單沒有 Shipper (使用者規則文件確認)
@@ -224,8 +272,34 @@ def _ch01_total(text: str) -> Optional[float]:
     return _ch01_num(_search(rf"^TOTAL:\s*USD\s*({_CH01_NUM_RE})", text))
 
 
+def _ch01_scan_pages(pdf_path: str) -> List[str]:
+    """逐頁版：掃描頁 (沒有文字層) 用 psm=6、400 dpi 重新 OCR，才能讀到跟
+    INVOICE NO 疊在一起的 NAME & ADDRESS 那一行。只對偵測為 CH01 的頁套用，
+    並沿用跟單頁發票版一樣的「金額稽核 + 表頭完整」雙重驗證
+    (_choose_page_variant())，避免 psm 6 把某個數字讀錯反而比原圖更差
+    (2026-11-27 答案)。multi_page 供應商不會走 invoice_text() 的 ocr_psm
+    覆寫邏輯，所以用 page_text= 指定這支函式取代。"""
+    pages = extract_pages_from_pdf(pdf_path)
+    entry = SUPPLIER_REGISTRY["CH01"]
+    for i in _scanned_page_indexes(pdf_path):
+        if i >= len(pages) or not detect_ch01(pages[i]):
+            continue
+        original = pages[i]
+        psm_text = _ocr_page_with_psm(pdf_path, i, 6)
+        if _page_balances(entry, psm_text) and _page_header_complete(entry, psm_text):
+            pages[i] = psm_text
+            continue
+        if _page_balances(entry, original) and _page_header_complete(entry, original):
+            continue
+        alt_text = _ocr_page_with_psm(pdf_path, i, 6, contrast=True)
+        pages[i] = _choose_page_variant(entry, original, psm_text, alt_text)
+    return pages
+
+
 register_supplier(
     "CH01", "SALEM LOGISTICS COMPANY LTD.", detect_ch01, parse_ch01,
     extract_total=_ch01_total,
-    ocr_psm=6,
+    multi_page=True,
+    page_text=_ch01_scan_pages,
 )
+
