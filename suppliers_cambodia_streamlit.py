@@ -191,3 +191,144 @@ register_supplier(
     extract_total=lambda t: _kh01_totals(t, "net"),
     extract_grand_total=lambda t: _kh01_totals(t, "gross"),
 )
+
+
+# ===========================================================================
+# 供應商 REIMBURSEMENT：同一家 (ORIENTAL LOGISTICS & DISTRIBUTION)，
+# 另一種抬頭 "REIMBURSEMENT" 的單據 (2026-12-03)
+# ===========================================================================
+#
+# 版面跟 KH01 的 TAX INVOICE 幾乎一樣 (同一個 Our VAT 稅籙號碼)，只是：
+#   - 標題是 "REIMBURSEMENT"，不是 "TAX INVOICE"
+#   - 發票號碼標籤是 "INVOICE NO :"，不是 "TAX INV NO. :"
+#   - 空運版用 "HAWB INFO:"/"MAWB NO" (海運版本來就是 "HBL INFO:"/"MBL NO")，
+#     沒有 CBM，只有計費重量 ("230.0-K CHARGE WEIGHT" -> "230 KG")
+#   - 空運版沒有 VESSEL/VOYAGE，用 "FLIGHT NO : CX607" 當 Vessel 欄位
+# 使用者 2026-12-03 確認：獨立歸類成 REIMBURSEMENT 資料夾，不要併入 KH01。
+# 其他欄位/費用列格式跟 KH01 共用同一套規則 (_KH01_ITEM_RE、
+# _KH01_GRAND_TOTAL_RE、_KH01_CBM_RE、_KH01_FCL_RE、_KH01_CONTAINER_RE)。
+
+_REIMB_INVOICE_NO_RE = re.compile(r"INVOICE NO\s*:\s*(\S+)")
+_REIMB_HBL_RE = re.compile(r"H(?:BL|AWB) INFO:\s*(\S+)\s+(.+)")
+_REIMB_MBL_RE = re.compile(r"M(?:BL|AWB) NO\s*:\s*(\S*)")
+_REIMB_FLIGHT_RE = re.compile(r"FLIGHT NO\s*:\s*(\S+)")
+_REIMB_CHARGE_WEIGHT_RE = re.compile(r"([\d,.]+)-K\s*CHARGE WEIGHT")
+
+
+def detect_reimbursement(text: str) -> bool:
+    return "REIMBURSEMENT" in text.upper() and _KH01_TAX_ID in text
+
+
+def _reimb_invoice_blocks(text: str) -> List[str]:
+    """跟 _kh01_invoice_blocks() 一樣，只是用 'INVOICE NO :' 當分組依據。"""
+    pages = [p for p in _KH01_PAGE_RE.split(text) if p.strip()]
+    if not pages:
+        pages = [text]
+    blocks: List[str] = []
+    cur_no: Optional[str] = None
+    buf: List[str] = []
+    for page in pages:
+        m = _REIMB_INVOICE_NO_RE.search(page)
+        no = m.group(1) if m else None
+        if no and no != cur_no and buf:
+            blocks.append("\n".join(buf))
+            buf = []
+        cur_no = no or cur_no
+        buf.append(page)
+    if buf:
+        blocks.append("\n".join(buf))
+    return blocks
+
+
+def _reimb_volume_bl_container(block: str):
+    """跟 _kh01_volume_bl_container() 一樣，多支援空運：沒有 CBM 時改用
+    計費重量 ("230.0-K CHARGE WEIGHT" -> "230 KG")。"""
+    m = _REIMB_HBL_RE.search(block)
+    bl_no = m.group(1) if m else None
+    rest = m.group(2).strip() if m else ""
+    cbm_m = _KH01_CBM_RE.search(block)
+    cbm = _kh01_trim(cbm_m.group(1)) if cbm_m else None
+    fcl_m = _KH01_FCL_RE.match(rest.split()[0]) if rest else None
+    if fcl_m and cbm:
+        volume = f"{int(fcl_m.group(1))} x {fcl_m.group(2)} / {cbm} CBM"
+    elif cbm:
+        volume = f"{cbm} CBM"
+    else:
+        weight_m = _REIMB_CHARGE_WEIGHT_RE.search(block)
+        volume = f"{_kh01_trim(weight_m.group(1))} KG" if weight_m else None
+    container_m = _KH01_CONTAINER_RE.search(block)
+    container = container_m.group(1) if container_m else None
+    return bl_no, volume, container
+
+
+def _parse_reimb_block(block: str) -> List[Dict]:
+    no_m = _REIMB_INVOICE_NO_RE.search(block)
+    date_m = re.search(r"/DATE\s*:\s*(\d{1,2})-([A-Za-z]{3})-(\d{4})", block)
+    eta_m = re.search(r"ETA\s*:\s*(\d{1,2})-([A-Za-z]{3})-(\d{4})", block)
+    mbl_m = _REIMB_MBL_RE.search(block)
+    consignee_m = re.search(r"^(.+?)\s+JOB NO\s*:\s*(\S+)", block, re.MULTILINE)
+    vessel_m = re.search(r"^:\s*([^\n:]+?)\s*$\n\s*VESSEL/VOYAGE", block, re.MULTILINE)
+    port_m = re.search(r"^:\s*([^\n:]+?)\s*:\s*([^\n]+?)\s*$\n\s*FROM\s+DESTINATION", block, re.MULTILINE)
+    bl_no, volume, container_no = _reimb_volume_bl_container(block)
+    vessel = vessel_m.group(1).strip() if vessel_m else None
+    if not vessel:
+        flight_m = _REIMB_FLIGHT_RE.search(block)
+        vessel = flight_m.group(1) if flight_m else None
+
+    header = {
+        "invoice_no": no_m.group(1) if no_m else None,
+        "invoice_date": _format_date_en_from_month_name(*date_m.groups()) if date_m else None,
+        "supplier": "ORIENTAL LOGISTICS & DISTRIBUTION (CAMBODIA) CO., LTD",
+        "consignee": consignee_m.group(1).strip() if consignee_m else None,
+        "order_no": consignee_m.group(2) if consignee_m else None,
+        "arrive_date": _format_date_en_from_month_name(*eta_m.groups()) if eta_m else None,
+        "onboard_date": "N/A",
+        "bl_no": bl_no,
+        "mbl_no": (mbl_m.group(1) if mbl_m and mbl_m.group(1) else "N/A"),
+        "port_of_loading": port_m.group(1).strip() if port_m else None,
+        "port_of_discharge": port_m.group(2).strip() if port_m else None,
+        "volume": volume,
+        "vessel": vessel,
+        "container_no": container_no,
+    }
+
+    items = []
+    for line in block.splitlines():
+        m = _KH01_ITEM_RE.match(line.strip())
+        if not m:
+            continue
+        items.append({
+            "description": m.group("desc").strip(),
+            "amount": _kh01_num(m.group("amount")),
+            "vat": _kh01_num(m.group("vat")),
+        })
+    if not items:
+        items = [{}]
+    return [{**header, **it} for it in items]
+
+
+def parse_reimbursement(text: str) -> Dict:
+    rows = []
+    for block in _reimb_invoice_blocks(text):
+        rows.extend(_parse_reimb_block(block))
+    return {"header": {}, "items": rows}
+
+
+def _reimb_totals(text: str, which: str) -> Dict[str, float]:
+    out: Dict[str, float] = {}
+    for block in _reimb_invoice_blocks(text):
+        no_m = _REIMB_INVOICE_NO_RE.search(block)
+        total_m = _KH01_GRAND_TOTAL_RE.search(block)
+        if no_m and total_m:
+            out[no_m.group(1)] = _kh01_num(
+                total_m.group(1) if which == "net" else total_m.group(3))
+    return out
+
+
+register_supplier(
+    "REIMBURSEMENT", "ORIENTAL LOGISTICS & DISTRIBUTION (CAMBODIA) CO., LTD",
+    detect_reimbursement, parse_reimbursement,
+    invoice_page=detect_reimbursement,
+    extract_total=lambda t: _reimb_totals(t, "net"),
+    extract_grand_total=lambda t: _reimb_totals(t, "gross"),
+)
