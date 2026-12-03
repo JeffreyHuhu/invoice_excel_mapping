@@ -66,9 +66,11 @@ _KH01_GRAND_TOTAL_RE = re.compile(
 # "IMPORT CLEARANCE 1.000 x SET USD 90.000 USD 90.00 9.00 99.00"、
 # "THC FEE 3.640 x CBM USD 9.000 USD 32.76 3.28 36.04"。
 # 名稱可能帶括號/連字號，例如 "DOCUMENT (B/L) FEE"、"X-RAY"；也可能大小寫
-# 混用，例如 "EIB Fee"、"filing Fee" (2026-11-18)。
+# 混用，例如 "EIB Fee"、"filing Fee" (2026-11-18)；也可能帶底線/單引號/小數點/
+# 整段用括號包住，例如 "TK_CFS-CY"、"EXTRA TRUCKING CTNR 45'"、
+# "TRUCKING FEE 2.5T"、"(EXWORK)" (2026-12-03)。
 _KH01_ITEM_RE = re.compile(
-    r"^(?P<desc>[A-Za-z][A-Za-z0-9 ()/\-]*?)\s+(?P<qty>[\d.,]+)\s*x\s*(?P<unit>\S+)\s+"
+    r"^(?P<desc>[A-Za-z(][A-Za-z0-9 ()/\-_'.]*?)\s+(?P<qty>[\d.,]+)\s*x\s*(?P<unit>\S+)\s+"
     r"USD\s+(?P<price>[\d.,]+)\s+USD\s+(?P<amount>[\d.,]+)\s+"
     r"(?P<vat>[\d.,]+)\s+(?P<total>[\d.,]+)\s*$")
 _KH01_HBL_RE = re.compile(r"HBL INFO:\s*(\S+)\s+(.+)")
@@ -185,6 +187,7 @@ def _kh01_totals(text: str, which: str) -> Dict[str, float]:
 register_supplier(
     "KH01", "ORIENTAL LOGISTICS & DISTRIBUTION (CAMBODIA) CO., LTD",
     detect_kh01, parse_kh01,
+    invoice_page=detect_kh01,  # 排除附件頁 (海關申報單/Packing List/提貨單等，2026-12-03)
     extract_total=lambda t: _kh01_totals(t, "net"),
     extract_grand_total=lambda t: _kh01_totals(t, "gross"),
 )

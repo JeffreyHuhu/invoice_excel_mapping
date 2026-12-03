@@ -4081,6 +4081,11 @@ def detect_trans_wagon(text: str) -> bool:
     # 紅色發票清單 (Red inv no) 沒有公司名稱，用 TRANS WAGON 的發票符號 "1C26TYY" 辨識
     # FREIGHT STATEMENT 抬頭少了公司名稱那一行 (2026-11-16 JULY 2026 IMPORT-YUEDE)：
     # 抬頭 "FREIGHT STATEMENT" + 發票清單裡的 TRANS WAGON 字軌 "1C26TYY-8265"
+    # "TRANS WAGON" 這幾個字太寬鬆：柬埔寨 KH01 帳單的附件頁曾經提到另一家同名
+    # 報關行，誤判成這家 (2026-12-03)。TRANS_WAGON 是越南公司，帳單不可能出現
+    # "KINGDOM OF CAMBODIA"，有就排除。
+    if "KINGDOM OF CAMBODIA" in text.upper():
+        return False
     norm = _vt_norm(text)
     has_symbol = re.search(r"\b\dC\d{2}TYY\b", text) is not None
     return "TRANS WAGON" in text.upper() or (
