@@ -68,7 +68,15 @@ from suppliers_common_streamlit import _search, _format_date_en_from_month_name,
 
 
 def detect_ch01(text: str) -> bool:
-    return "SALEM LOGISTICS COMPANY LTD" in text or "ORIENTAL LOGISTICS GROUP LTD" in text
+    if "SALEM LOGISTICS COMPANY LTD" in text or "ORIENTAL LOGISTICS GROUP LTD" in text:
+        return True
+    # 2026-12-04 答案：一張發票印成兩個實體頁 ("Page: 1/2"/"Page: 2/2") 時，
+    # 公司全名只印在第 2 頁的合計/頁尾，第 1 頁 (費用明細所在頁) 整頁完全
+    # 沒有公司名稱字樣，之前只認公司全名會讓第 1 頁被判定「不是 CH01」，
+    # 明細整頁漏抓 (黃江裕祥 2025.04/2025.05 等多份樣本的 TOTAL 稽核對不上，
+    # 查出來是漏了第 1 頁全部費用)。用這張發票唯一的辦公室地址+傳真號碼
+    # 當備援訊號，兩頁都會印這段固定頁首。
+    return "KAI CENTRE" in text and "HUNG TO ROAD" in text and "22599226" in text
 
 
 # 掃描頁數字常見的雜訊：千分位逗點/小數點後面多一個空格 ("4, 300. 00")，
@@ -115,9 +123,11 @@ def _ch01_trim(value: Optional[str]) -> Optional[str]:
 # 只取最後的 USD 金額，原幣/匯率不填 (使用者規則文件確認)。單位 (R/T、SET、
 # CTNR、40'HQ…) 掃描頁偶爾在引號跟後面的櫃型字母間多一個空格 ("40’ HQ")，
 # 用可選的 "空格+2~4個大寫字母" 接住，不影響原本沒有空格的單位
-# (2026-12-04 答案)。
+# (2026-12-04 答案)。單價跟單位之間的「/」掃描頁字跡太淡時偶爾整個被
+# OCR 漏讀 (例如 "USD 12.820 ae x 1,000 ..."，原本應該是
+# "USD 12.820 / ae x 1,000 ...")，改成可選，不要求一定要有 (2026-12-04 答案)。
 _CH01_ITEM_RE = re.compile(
-    rf"^(?P<desc>.+?)\s+[A-Z]{{3}}\s+{_CH01_NUM_RE}\s*/\s*\S+(?:\s+[A-Z]{{2,4}})?\s+x\s+"
+    rf"^(?P<desc>.+?)\s+[A-Z]{{3}}\s+{_CH01_NUM_RE}\s*/?\s*\S+(?:\s+[A-Z]{{2,4}})?\s+x\s+"
     rf"{_CH01_NUM_RE}\s+{_CH01_NUM_RE}\s+USD\s+(?P<amt>[-~]?{_CH01_NUM_RE})\s*$", re.MULTILINE)
 
 # 掃描頁有一筆扣款費用「第6條取消艙位/甩櫃」的中文名稱，OCR (只認英文)
@@ -152,6 +162,14 @@ _DAY = r"[\dOoQIl]{1,2}"
 # "JOB NO > SP26090005"、"ISSUE DATE * 24-Mar-2026")，所有「LABEL<SEP>值」的
 # 搜尋都用這個類別接住 (2026-11-30、2026-12-04 答案)。
 _SEP = r"\s*[:>\-*]\s*"
+# ISSUE DATE 這個標籤掃描頁常見更多種雜訊：標籤本身被 OCR 認錯
+# ("ISSLE DATE"、"TSSUE DATE")，分隔符號除了 _SEP 那幾種，還會被認成單個
+# 雜訊字母或符號 ("ISSUE DATE s 17-Mar-2025"、"ISSUE DATE » 98-Apr-2025"、
+# "ISSUE DATE + 28-May-2025")，沒被接住時這段文字會殘留在 CONSIGNEE 欄位
+# 後面 (2026-12-04 答案)。用專屬的寬鬆標籤/分隔符號，只給 ISSUE DATE 用，
+# 不動其他標籤既有的 _SEP (避免影響已經測過的其他欄位)。
+_CH01_ISSUE_DATE_LABEL = r"(?i:[IT]SS[UL]E DATE)"
+_CH01_ISSUE_SEP = r"\s*\S{0,2}\s*"
 _CH01_DAY_FIX = str.maketrans({"O": "0", "o": "0", "Q": "0", "I": "1", "l": "1"})
 
 
@@ -217,7 +235,7 @@ def parse_ch01(text: str) -> Dict:
     }
     header["invoice_no"] = _search(rf"(?i:INVOICE NO){_SEP}(\S+)", text)
 
-    date_m = re.search(rf"(?i:ISSUE DATE){_SEP}{_CH01_DATE_RE.pattern}", text)
+    date_m = re.search(rf"{_CH01_ISSUE_DATE_LABEL}{_CH01_ISSUE_SEP}{_CH01_DATE_RE.pattern}", text)
     header["invoice_date"] = _ch01_date(date_m)
 
     # NAME & ADDRESS 公司名稱跨 2 行、跟右欄的 INVOICE NO/ISSUE DATE 疊在
@@ -232,7 +250,11 @@ def parse_ch01(text: str) -> Dict:
                        text, re.DOTALL)
     if name_m:
         block = re.sub(rf"(?i:INVOICE NO){_SEP}\S+", "", name_m.group(1))
-        block = re.sub(rf"(?i:ISSUE DATE){_SEP}\S+", "", block)
+        # 清掉的是整個「ISSUE DATE + 日期」字樣，不用嚴格套 _CH01_DATE_RE
+        # (日期內部的連字號掃描頁偶爾被 OCR 認成其他符號，例如 "21=Jan-2025"
+        # 的 "="；這裡只是要移除殘留文字，\S+ 照樣能整個吃掉，不影響清除
+        # 效果，2026-12-04 答案)。
+        block = re.sub(rf"{_CH01_ISSUE_DATE_LABEL}{_CH01_ISSUE_SEP}\S+", "", block)
         header["consignee"] = " ".join(block.split()) or None
     else:
         header["consignee"] = None
