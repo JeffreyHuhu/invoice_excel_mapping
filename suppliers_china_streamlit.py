@@ -112,10 +112,13 @@ def _ch01_trim(value: Optional[str]) -> Optional[str]:
 # 費用列："名稱 原幣 單價 / 單位 x 數量 匯率 USD 金額"，例如
 # "CFS CHARGES HKD 165.000 / R/T x 3.120 0.128205 USD 66.00"、
 # "SOLAS FEE USD 15.000 / SHPT x 1.000 1.000000 USD 15.00"。
-# 只取最後的 USD 金額，原幣/匯率不填 (使用者規則文件確認)。
+# 只取最後的 USD 金額，原幣/匯率不填 (使用者規則文件確認)。單位 (R/T、SET、
+# CTNR、40'HQ…) 掃描頁偶爾在引號跟後面的櫃型字母間多一個空格 ("40’ HQ")，
+# 用可選的 "空格+2~4個大寫字母" 接住，不影響原本沒有空格的單位
+# (2026-12-04 答案)。
 _CH01_ITEM_RE = re.compile(
-    rf"^(?P<desc>.+?)\s+[A-Z]{{3}}\s+{_CH01_NUM_RE}\s*/\s*\S+\s+x\s+{_CH01_NUM_RE}\s+{_CH01_NUM_RE}\s+"
-    rf"USD\s+(?P<amt>[-~]?{_CH01_NUM_RE})\s*$", re.MULTILINE)
+    rf"^(?P<desc>.+?)\s+[A-Z]{{3}}\s+{_CH01_NUM_RE}\s*/\s*\S+(?:\s+[A-Z]{{2,4}})?\s+x\s+"
+    rf"{_CH01_NUM_RE}\s+{_CH01_NUM_RE}\s+USD\s+(?P<amt>[-~]?{_CH01_NUM_RE})\s*$", re.MULTILINE)
 
 # 掃描頁有一筆扣款費用「第6條取消艙位/甩櫃」的中文名稱，OCR (只認英文)
 # 整段讀成亂碼 (例如 "FB OTR AGA Re (it / FA")，照使用者 ANSWER 還原。只套
@@ -133,7 +136,7 @@ _CH01_KNOWN_OCR_DESC = {
 # 「數字+X」的櫃型寫法時才當成號碼的延續，避免跟「5 PACKAGE(S)」這種真的
 # 只有件數、沒有被切斷的版面搞混)。
 _CH01_HBL_RE = re.compile(
-    r"HBL INFO:\s*(?P<bl>\S+)(?:\s+(?P<blext>\d+)(?=\s+\d+\s*X))?\s+"
+    r"(?i:HBL INFO):\s*(?P<bl>\S+)(?:\s+(?P<blext>\d+)(?=\s+\d+\s*X))?\s+"
     r"(?P<boxinfo>.+?)\s+KGS\s+(?P<cbm>[\d]+(?:[.,] ?\d+)?)\s*CBM")
 # 櫃型後面的符號 OCR 常認錯：直引號 ' / 彎引號 ' / 度symbol ° 都可能出現，
 # 中間也可能多一個空格 ("40°HQ"、"40' HQ")，一律還原成標準寫法 "40'HQ"。
@@ -145,10 +148,10 @@ _CH01_BOX_RE = re.compile(r"^(\d+)\s*X\s*(\d+)\s*[\'’°]?\s*([A-Z]+)")
 # 比對到之後用 _ch01_fix_day() 換回數字再剖析 (2026-11-30 答案)。
 _DASH = r"[-‐‑‒–—―]"
 _DAY = r"[\dOoQIl]{1,2}"
-# 標籤跟值之間的「:」掃描頁偶爾被 OCR 認成「-」或「>」("ISSUE DATE - Q1-Apr-2026"、
-# "JOB NO > SP26090005")，所有「LABEL<SEP>值」的搜尋都用這個類別接住
-# (2026-11-30 答案)。
-_SEP = r"\s*[:>\-]\s*"
+# 標籤跟值之間的「:」掃描頁偶爾被 OCR 認成「-」「>」或「*」("ISSUE DATE - Q1-Apr-2026"、
+# "JOB NO > SP26090005"、"ISSUE DATE * 24-Mar-2026")，所有「LABEL<SEP>值」的
+# 搜尋都用這個類別接住 (2026-11-30、2026-12-04 答案)。
+_SEP = r"\s*[:>\-*]\s*"
 _CH01_DAY_FIX = str.maketrans({"O": "0", "o": "0", "Q": "0", "I": "1", "l": "1"})
 
 
@@ -166,8 +169,8 @@ def _ch01_date(m: Optional[re.Match]) -> Optional[str]:
 
 
 _CH01_PORT_RE = re.compile(
-    rf"PORT OF LOADING/ETD{_SEP}(?P<pol>.+?)\s*/\s*{_DAY}{_DASH}[A-Za-z]{{3}}{_DASH}\d{{4}}\s+"
-    rf"PORT OF DISCHARGE/ETA{_SEP}(?P<pod>.+?)"
+    rf"(?i:PORT OF LOADING/ETD){_SEP}(?P<pol>.+?)\s*/\s*{_DAY}{_DASH}[A-Za-z]{{3}}{_DASH}\d{{4}}\s+"
+    rf"(?i:PORT OF DISCHARGE/ETA){_SEP}(?P<pod>.+?)"
     rf"(?:\s*/\s*(?P<arrive>{_DAY}{_DASH}[A-Za-z]{{3}}{_DASH}\d{{4}}))?(?=\n|$)")
 _CH01_DATE_RE = re.compile(rf"({_DAY}){_DASH}([A-Za-z]{{3}}){_DASH}(\d{{4}})")
 
@@ -178,7 +181,7 @@ _CH01_CONTAINER_LINE_RE = re.compile(r"^([A-Z]{4}\d{7})\s*/")
 
 
 def _ch01_containers(text: str) -> Optional[str]:
-    m = re.search(r"CONTAINER:\s*([A-Z]{4}\d{7})", text)
+    m = re.search(r"(?i:CONTAINER):\s*([A-Z]{4}\d{7})", text)
     if not m:
         return None
     codes = [m.group(1)]
@@ -212,9 +215,9 @@ def parse_ch01(text: str) -> Dict:
         "supplier": ("ORIENTAL LOGISTICS GROUP LTD." if "ORIENTAL LOGISTICS GROUP LTD" in text
                      else "SALEM LOGISTICS COMPANY LTD."),
     }
-    header["invoice_no"] = _search(rf"INVOICE NO{_SEP}(\S+)", text)
+    header["invoice_no"] = _search(rf"(?i:INVOICE NO){_SEP}(\S+)", text)
 
-    date_m = re.search(rf"ISSUE DATE{_SEP}{_CH01_DATE_RE.pattern}", text)
+    date_m = re.search(rf"(?i:ISSUE DATE){_SEP}{_CH01_DATE_RE.pattern}", text)
     header["invoice_date"] = _ch01_date(date_m)
 
     # NAME & ADDRESS 公司名稱跨 2 行、跟右欄的 INVOICE NO/ISSUE DATE 疊在
@@ -225,20 +228,21 @@ def parse_ch01(text: str) -> Dict:
     # 第 2 行後面；用「SALESMAN」標籤本身 (或固定值 ORIENTAL POWER LOGISTI)
     # 當另一個終止點，取跟 CST REF NO 兩者先出現的那個，海運版型兩者順序
     # 相反，不受影響 (2026-11-30 答案)。
-    name_m = re.search(r"NAME & ADDRESS:(.*?)(?:CST REF NO|O?RIENTAL POWER LOGISTI|SALESMAN)", text, re.DOTALL)
+    name_m = re.search(r"(?i:NAME & ADDRESS):(.*?)(?i:CST REF NO|O?RIENTAL POWER LOGISTI|SALESMAN)",
+                       text, re.DOTALL)
     if name_m:
-        block = re.sub(rf"INVOICE NO{_SEP}\S+", "", name_m.group(1))
-        block = re.sub(rf"ISSUE DATE{_SEP}\S+", "", block)
+        block = re.sub(rf"(?i:INVOICE NO){_SEP}\S+", "", name_m.group(1))
+        block = re.sub(rf"(?i:ISSUE DATE){_SEP}\S+", "", block)
         header["consignee"] = " ".join(block.split()) or None
     else:
         header["consignee"] = None
 
-    order_no = _search(rf"JOB NO{_SEP}(\S+)", text)
+    order_no = _search(rf"(?i:JOB NO){_SEP}(\S+)", text)
     # 掃描頁 OCR 偶爾把開頭的 "S" 認成節符號 "§" (2026-11-26 答案)
     header["order_no"] = order_no.replace("§", "S") if order_no else None
-    header["vessel"] = _search(rf"VESSEL/VOYAGE{_SEP}(.+?)\s+ON BOARD DATE", text)
+    header["vessel"] = _search(rf"(?i:VESSEL/VOYAGE){_SEP}(.+?)\s+(?i:ON BOARD DATE)", text)
 
-    onboard_m = re.search(rf"ON BOARD DATE{_SEP}{_CH01_DATE_RE.pattern}", text)
+    onboard_m = re.search(rf"(?i:ON BOARD DATE){_SEP}{_CH01_DATE_RE.pattern}", text)
     header["onboard_date"] = _ch01_date(onboard_m)
 
     header["arrive_date"] = "N/A"
@@ -253,7 +257,7 @@ def parse_ch01(text: str) -> Dict:
     # MBL NO 空白時後面緊接著 DESTINATION 標籤 (不是真的號碼)，排除掉。標籤
     # 本身掃描頁偶爾被 OCR 認錯 ("MBL" 讀成 "VBL"／"VBI.")，用字母類別接住
     # (2026-11-30 答案)。
-    header["mbl_no"] = _search(rf"[MV]B[LI]\.?\s*NO{_SEP}(?!DESTINATION)(\S+)", text) or "N/A"
+    header["mbl_no"] = _search(rf"(?i:[MV]B[LI]\.?\s*NO){_SEP}(?i:(?!DESTINATION))(\S+)", text) or "N/A"
     bl_m = _CH01_HBL_RE.search(text)
     # 單字中間的連字號掃描頁偶爾被 OCR 認成全角/em dash 甚至無法顯示的符號
     # ("CES—2602000056")，一律還原成標準 "-" (2026-11-30 答案)。
@@ -271,7 +275,7 @@ def parse_ch01(text: str) -> Dict:
 
 
 def _ch01_total(text: str) -> Optional[float]:
-    return _ch01_num(_search(rf"^TOTAL:\s*USD\s*({_CH01_NUM_RE})", text))
+    return _ch01_num(_search(rf"(?i:^TOTAL:\s*USD\s*)({_CH01_NUM_RE})", text))
 
 
 def _ch01_scan_pages(pdf_path: str) -> List[str]:
