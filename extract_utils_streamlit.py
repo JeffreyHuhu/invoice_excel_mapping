@@ -128,9 +128,37 @@ _KH01_DESC_ALIASES = {
     "VN CUSTOM CLEARANCE": "VN CUSTOMS CLEARANCE",
     "VN CLEARANCE": "VN CUSTOMS CLEARANCE",
 }
+# 印尼 YJE_TATA (PT TATA HARMONI SARANATAMA) 的 "AE - AGENCY FEE (PER AWB)"：
+# OCR/人工輸入把 "AWB" 打成好幾種錯字，2026-11 手動整併印尼大表時逐一發現
+# (使用者 2026-12-04 要求搬進轉檔規則，不要只改報表)。
+_TATA_DESC_ALIASES = {
+    "AE - AGENCY FEE (PER WB)": "AE - AGENCY FEE (PER AWB)",
+    "AE - AGENCY FEE (PE AWB)": "AE - AGENCY FEE (PER AWB)",
+    "AE - AGENCY FEE (PER ABW)": "AE - AGENCY FEE (PER AWB)",
+    "AE - AGENCY FEE (EPR AWB)": "AE - AGENCY FEE (PER AWB)",
+}
+# 印尼 HANDAL (PT. Handal Mandiri Transindo) 的 "CUSTOM CLEARANCE - LAUT"：
+# 同一個打字錯誤 (來源同上)。
+_HANDAL_DESC_ALIASES = {
+    "CUSTOM CLEARANCE - LAU": "CUSTOM CLEARANCE - LAUT",
+}
+# 越南 YUSEN (YUSEN LOGISTICS (VIETNAM)) 的 "B/L FEE"：同一筆費用兩種寫法，
+# 使用者 2026-11 指定統一用較短的 "B/L FEE" (來源同上)。
+_YUSEN_DESC_ALIASES = {
+    "B/L FEE (ORG)": "B/L FEE",
+}
+# 越南 TIMES_CARGO (Times Cargo Logistic Co., Ltd - TCL) 的 "D/O"：同一筆費用
+# 兩種寫法，統一用較短的 "D/O" (來源同上)。
+_TIMES_CARGO_DESC_ALIASES = {
+    "D/O - Delivery Order Fee": "D/O",
+}
 DESCRIPTION_ALIASES: Dict[str, Dict[str, str]] = {
     "KH01": _KH01_DESC_ALIASES,
     "REIMBURSEMENT": _KH01_DESC_ALIASES,
+    "YJE_TATA": _TATA_DESC_ALIASES,
+    "HANDAL": _HANDAL_DESC_ALIASES,
+    "YUSEN": _YUSEN_DESC_ALIASES,
+    "TIMES_CARGO": _TIMES_CARGO_DESC_ALIASES,
 }
 
 
