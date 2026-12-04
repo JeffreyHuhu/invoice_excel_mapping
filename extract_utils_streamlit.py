@@ -90,6 +90,60 @@ HEADER_FIELD_CODES: List[str] = [
 # 逐筆列出)，不是 HEADER_FIELD_CODES (整張帳單共用一次)。
 ITEM_FIELD_CODES: List[str] = ["description", "amount", "vat"]
 
+# 費用名稱同義合併表：轉檔時 (parse_invoice_pdf()) 直接把拼字/縮寫/大小寫不同、
+# 但實際是同一種費用的品名合併成統一寫法，避免同一種費用在報表上四散成好幾種
+# 名稱 (使用者 2026-12-04 要求：轉檔當下就合併，不要等到彙總報表才處理)。
+# {供應商 KEY: {原始品名 (match 到 PDF 文字的那個值): 合併後的品名}}。
+# 跨供應商通用的機制，但資料逐家累積，目前只有 KH01/REIMBURSEMENT (柬埔寨
+# Oriental 物流，兩個 KEY 是同一家公司) 有對照表；沒有列在這裡的供應商/品名
+# 完全不受影響。刻意不合併同一張帳單上會「同時出現」的不同費用，例如
+# KH01 的 "DOCUMENT FEE" 跟 "DOCUMENT (B/L) FEE" 是兩筆不同費用，不合併；
+# 柬埔寨端跟 VN (越南過境) 端的同類費用也刻意分開 (不同路段的費用)。
+_KH01_DESC_ALIASES = {
+    "DOCUMENT (BL) FEE": "DOCUMENT (B/L) FEE",
+    "DOCUMENT BL FEE": "DOCUMENT (B/L) FEE",
+    "DOCUMENT B/L FEE": "DOCUMENT (B/L) FEE",
+    "X RAY": "X-RAY FEE",
+    "X-RAY": "X-RAY FEE",
+    "IMPORT CLEARANCE FEE": "IMPORT CLEARANCE",
+    "HANDLING CHARGE": "HANDLING FEE",
+    "LOCAL CHARGE FEE": "LOCAL CHARGE",
+    "TERMINAL HNDL CHARGE": "TERMINAL HANDLING CHARGE",
+    "TERMINAL HNDL CHG": "TERMINAL HANDLING CHARGE",
+    "PICK UP FEE": "PICK UP CHARGE",
+    "GATE CHARGE": "GATE FEE",
+    "ECS FEES": "ECS FEE",
+    "IMPORT PERMIT FEE": "IMPORT PERMIT",
+    "TRUCKING CHARGE": "TRUCK CHARGE",
+    "CUSTOMS DECLARATION IN VN": "CUSTOMS DECLARATION FEE IN VN",
+    "CUSTOM DECLARATION FEE IN VN": "CUSTOMS DECLARATION FEE IN VN",
+    "VN CUSTOM DECLARATATION FEE": "CUSTOMS DECLARATION FEE IN VN",
+    "VN CUSTOMS DECLARATION": "CUSTOMS DECLARATION FEE IN VN",
+    "BORDER GATE FEE IN VN": "VN BORDER GATE FEE",
+    "TRUCKING FEE 2.5T": "TRUCKING FEE",
+    "TRUCKING FEE 5T": "TRUCKING FEE",
+    "Automated Manifest System filing Fee": "AMS FEE",
+    "TRUCK CHARGE IN VN": "VN TRUCK CHARGE",
+    "VN TRUCKING FEE": "VN TRUCK CHARGE",
+    "VN CUSTOM CLEARANCE": "VN CUSTOMS CLEARANCE",
+    "VN CLEARANCE": "VN CUSTOMS CLEARANCE",
+}
+DESCRIPTION_ALIASES: Dict[str, Dict[str, str]] = {
+    "KH01": _KH01_DESC_ALIASES,
+    "REIMBURSEMENT": _KH01_DESC_ALIASES,
+}
+
+
+def _normalize_descriptions(key: Optional[str], rows: List[Dict]) -> None:
+    """依 DESCRIPTION_ALIASES 原地合併同義品名；沒有對照表的供應商不受影響。"""
+    aliases = DESCRIPTION_ALIASES.get(key)
+    if not aliases:
+        return
+    for row in rows:
+        desc = row.get("description")
+        if desc in aliases:
+            row["description"] = aliases[desc]
+
 # 完整欄位順序 (輸出 Excel 用，對應使用者最新範本的欄位順序：
 # INVOICE DATE, INVOICE NO, SUPPLIER, CONSIGNEE, Description, AMOUNT, VAT,
 # Order No., Arrive Date, on board date, B/L NO., MBL NO., Port of Loading,
@@ -2515,6 +2569,7 @@ def parse_invoice_pdf(pdf_path: str, supplier_key: Optional[str] = None,
         rows = rows or expand_to_rows({"header": {}, "items": [{}]})
         book_text = "\n".join(sheet_text(name, sheet_rows) for name, sheet_rows in book.sheets)
         _fill_missing_invoice_date(rows, pdf_path, book_text)
+        _normalize_descriptions(key, rows)
         return key, rows, text
 
     # PDF 只看註冊時的 multi_page (同時有 Excel 規則的供應商，multi_page 只是比對分組用)；
@@ -2522,6 +2577,7 @@ def parse_invoice_pdf(pdf_path: str, supplier_key: Optional[str] = None,
     # 別張發票的日期)，所以補值動作在 _parse_multi_page_pdf() 裡面逐頁做
     if key in SUPPLIER_REGISTRY and SUPPLIER_REGISTRY[key].get("multi_page_pdf"):
         rows = _parse_multi_page_pdf(pdf_path, key, **pdfplumber_kwargs)
+        _normalize_descriptions(key, rows)
         return key, rows, text
 
     if key and key in SUPPLIER_REGISTRY:
@@ -2532,6 +2588,7 @@ def parse_invoice_pdf(pdf_path: str, supplier_key: Optional[str] = None,
         page_text = text
     rows = expand_to_rows(parsed)
     _fill_missing_invoice_date(rows, pdf_path, page_text)
+    _normalize_descriptions(key, rows)
     return key, rows, text
 
 
