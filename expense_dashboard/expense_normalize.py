@@ -309,6 +309,39 @@ EXPENSE_ALIASES = {
     "D O H L TERMINAL HANDLING CHARGE CIC FEE": "D/O, H/L, THC, CIC Fee",
     "FREIGHT SEA PER P L": "Freight Sea (per P/L)",
     "FREIGHT AIR PER P L": "Freight Air (per P/L)",
+    # 中國 CH01：POL-/POD- 字首分別是起運港/目的港費用，跟既有 ORIGIN/DESTINATION
+    # 命名慣例合併；OCR 常見字母/數字混淆的錯字 (O 讀成 0) 也在這裡一併對應
+    # (使用者 2026-12-08，整併 CH01_CH02_CH03_資料模板彙總.xlsx 用)。
+    "TERMINAL CHARGE": "Terminal Handling Charge",
+    "POL TERMINAL HANDLING CHARGE": "Origin Terminal Handling Charge",
+    "POD TERMINAL HANDLING CHARGE": "Destination Terminal Handling Charge",
+    "P0D TERMINAL HANDLING CHARGE": "Destination Terminal Handling Charge",  # OCR：0 讀成 O
+    "POD TERMINAL HNDL CHARGE": "Destination Terminal Handling Charge",  # HNDL 是 HANDLING 縮寫
+    "POD DOCUMENTATION": "Destination Documentation Fee",
+    "POD DOCUMENTATION FEE": "Destination Documentation Fee",
+    "POL DOCUMENTATION FEE": "Origin Documentation Fee",
+    "P0L DOCUMENTATION FEE": "Origin Documentation Fee",  # OCR：0 讀成 O
+    "POL VGM": "Origin VGM Fee",
+    "POL CY STORAGE": "Origin CY Storage Fee",
+    "POL CUSTOMS CLEARANCE": "Origin Customs Clearance Fee",
+    "POL TRUCK CHARGE": "Origin Truck Charge",
+    "POL EDI": "Origin EDI Fee",
+    "POL EDT": "Origin EDI Fee",  # 錯字：EDI 誤植成 EDT
+    "POL LO": "Origin Lift On/Off Charge",
+    "POL LO ON OFF": "Origin Lift On/Off Charge",
+    "POD HANDLING FEE": "Destination Handling Fee",
+    "POD EQUIPMENT SURCHARGE": "Destination Equipment Surcharge",
+    "POD D O FEE": "Destination D/O Fee",
+    "P0D D 0 FEE": "Destination D/O Fee",  # OCR：0 讀成 O/o
+    "POD EIR": "Destination EIR Fee",
+    "DESTINATION CFS CHARGE": "Destination CFS Charge",
+    "POD CFS": "Destination CFS Charge",
+    "DESTINATION CFS": "Destination CFS Charge",
+    "POD DESTINATION DOCUMENTATION CHARGE": "Destination Documents Charge",
+    "DESTINATION DOCUMENTATION CHARGE": "Destination Documents Charge",
+    "DESTIONATIONA DOCUMENTATION FEE": "Destination Documentation Fee",  # 錯字：DESTINATION
+    "ATRLINE DOCUMENTATION CHARGE": "Airline Documentation Charge",  # 錯字：AIRLINE
+    "CUSTOMS CLEARNACE": "Customs Clearance",  # 錯字：CLEARANCE
 }
 
 # 費用大類：(大類名稱, 關鍵字 regex)，由上往下比對，先符合的先用
