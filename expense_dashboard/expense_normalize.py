@@ -400,8 +400,21 @@ SUPPLIER_CURRENCY: dict = {
     # 柬埔寨 KH01 Oriental Logistics & Distribution：幣別固定 USD (供應商規則文件已確認，2026-11-19)
     "ORIENTAL LOGISTICS & DISTRIBUTION (CAMBODIA) CO., LTD": "USD",
     # 中國 CH01 Salem Logistics (香港)：帳單幣別固定 USD，放在「中國」資料夾但不是人民幣
-    # (供應商規則文件已確認，2026-11-26)
+    # (供應商規則文件已確認，2026-11-26)。CH01 帳單抬頭看哪個關係企業名稱出現，
+    # 兩個名稱都要列 (見 suppliers_china_streamlit.parse_ch01())。
     "SALEM LOGISTICS COMPANY LTD.": "USD",
+    "ORIENTAL LOGISTICS GROUP LTD.": "USD",
+    # 中國 CH02/CH03：帳單幣別人民幣 (CNY)；公司名稱不符合 _COUNTRY_NAME_RES 任何
+    # 國別特徵 (CH02 是英文名稱、CH03 是中文)，folder_currency() 也抓不到 (資料夾
+    # 不是剛好叫「中國」)，直接用供應商名稱指定幣別 (使用者 2026-12-08)。
+    "NINGBO SAILING LOGISTICS CO., LTD. SHENZHEN BRANCH": "CNY",
+    "东方超捷国际货运代理（深圳）有限公司上海分公司": "CNY",
+    # CH03 全中文名稱沒有對應的英文翻譯，english_note() 在找不到翻譯時退回把
+    # 中文裡的全角括號「（）」換成半角「()」當「翻譯」，整段文字再包一層括號
+    # 接在後面，裡面又有括號 (巢狀括號)，detect_currency() 去掉結尾備註的 regex
+    # 只處理不巢狀的一層括號，去不掉，所以直接把這個已知的完整字串也列進來
+    # (2026-12-08 查出)。
+    "东方超捷国际货运代理（深圳）有限公司上海分公司 (东方超捷国际货运代理(深圳)有限公司上海分公司)": "CNY",
 }
 
 # INVOICE NO 不是供應商自己的帳單號碼 (例如寶成的發票號、OPL 的 FILE NO) 的
