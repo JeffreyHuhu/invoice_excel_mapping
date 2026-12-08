@@ -384,7 +384,11 @@ def expense_key(description) -> Optional[str]:
     text = text.upper().replace("&", " AND ")
     for noise in _NOISE_RES:
         text = noise.sub(" ", text)
-    text = re.sub(r"[^A-Z0-9/ ]+", " ", text)
+    # 中文等 CJK 字元原本不在允許清單裡，整段費用名稱全部變成空白，
+    # 不同的中文費用名稱都會被清成同一個空字串 (None)，因此都歸進
+    # UNKNOWN_EXPENSE，彼此之間「被合併」成同一筆，但其實語意完全不同
+    # (CH02/CH03 中文費用名稱查出，2026-12-08)。保留中文字元，不要清掉。
+    text = re.sub(r"[^A-Z0-9/ 一-鿿]+", " ", text)
     text = text.replace("/", " ")
     text = re.sub(r"\s+", " ", text).strip()
     for pattern, repl in _EXPANSION_RES:
