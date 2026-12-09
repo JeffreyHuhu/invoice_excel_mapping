@@ -68,9 +68,11 @@ _KH01_GRAND_TOTAL_RE = re.compile(
 # 名稱可能帶括號/連字號，例如 "DOCUMENT (B/L) FEE"、"X-RAY"；也可能大小寫
 # 混用，例如 "EIB Fee"、"filing Fee" (2026-11-18)；也可能帶底線/單引號/小數點/
 # 整段用括號包住，例如 "TK_CFS-CY"、"EXTRA TRUCKING CTNR 45'"、
-# "TRUCKING FEE 2.5T"、"(EXWORK)" (2026-12-03)。
+# "TRUCKING FEE 2.5T"、"(EXWORK)" (2026-12-03)；也可能帶加號/逗號，且續行
+# 片段可能以數字開頭 (換行被截斷後只留下櫃型/吨數)，例如 "EXTRA FUEL
+# SURCHARGE 20'+40'"、"EXTRA FUEL SURCHARGE 1.5T/5T" (2026-12-09)。
 _KH01_ITEM_RE = re.compile(
-    r"^(?P<desc>[A-Za-z(][A-Za-z0-9 ()/\-_'.]*?)\s+(?P<qty>[\d.,]+)\s*x\s*(?P<unit>\S+)\s+"
+    r"^(?P<desc>[A-Za-z0-9(+][A-Za-z0-9 ()/\-_'.,+]*?)\s+(?P<qty>[\d.,]+)\s*x\s*(?P<unit>\S+)\s+"
     r"USD\s+(?P<price>[\d.,]+)\s+USD\s+(?P<amount>[\d.,]+)\s+"
     r"(?P<vat>[\d.,]+)\s+(?P<total>[\d.,]+)\s*$")
 _KH01_HBL_RE = re.compile(r"HBL INFO:\s*(\S+)\s+(.+)")

@@ -8346,6 +8346,12 @@ def detect_opl(text: str) -> bool:
 
 def detect_opl_usd(text: str) -> bool:
     """OPL 美金 Debit Note (台灣曜捷運通開立，不是印尼當地帳單)，供應商 OPL_USD。"""
+    # 柬埔寨 KH01 帳單偶爾會附一張 ORIENTAL POWER LOGISTICS (台灣曜捷) 開的分包
+    # 發票當附件頁，不代表這份 PDF 本身是 OPL 帳單 (2026-12-09 SE26090200008.pdf
+    # 誤判)。KH01 自己的稅籙號碼一定會出現在它自己的帳單頁，用它排除；不要改
+    # KH01 的擷取規則，這裡只是避免 OPL_USD 搶著認。
+    if "L001-103007369" in text:
+        return False
     upper = text.upper()
     # 掃描的空運 INVOICE ("OLCCGK251026")：預設 OCR 漏讀 FILE NO，會被誤認成 ORIENTAL_MULTIMODAL。
     # 有公司名稱 + INVOICE/DEBIT NOTE 標題 + HB/L 就算；擷取時 _opl_pages 會重新 OCR
