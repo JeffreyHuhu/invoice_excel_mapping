@@ -62,14 +62,23 @@ def _mm01_trim(value: Optional[str]) -> Optional[str]:
     return f"{num:g}" if num is not None else None
 
 
-# 費用列："名稱 數量(整櫃櫃型/SET/SHPT/MINI) USD 單價 AMT PAYER US$ PREPAID AMT"，
-# 例如「Ocean Freight 1X20'GP USD 720.00 720.00 Idea (Macao Comm US$ 720.00」、
-# 「POL-CFS CHG(EXW-BSN) MINI USD 9.00 9.00 Idea (Macao Comm US$ 9.00」。
+# 費用列："名稱 數量(整櫃櫃型/SET/SHPT/MINI/CBM) 單價幣別 單價 AMT PAYER 結算幣別
+# PREPAID AMT"，例如「Ocean Freight 1X20'GP USD 720.00 720.00 Idea (Macao Comm
+# US$ 720.00」、「POL-CFS CHG(EXW-BSN) MINI USD 9.00 9.00 Idea (Macao Comm
+# US$ 9.00」。
+# 單價偶爾不是 USD (抽樣 2026-12-10 發現)：
+#   - 單價幣別 CNY (WEIGHTING CHARGE/TRUCK CHARGE/PICK UP CHARGE/GATE CHARGE
+#     等地雜費)：AMT 欄是人民幣，要用句尾「US$ 換算後金額」當 AMOUNT。
+#   - 單價幣別直接寫 "US$" 而不是 "USD" (CES-2602000043)。
+#   - 句尾結算欄位是「NT$ 新台幣」而不是「US$」(SZXRGN26050014/020)：這種單價
+#     本身是 USD 計價，AMT 欄本來就是美金，直接用 AMT。
+# 規則：單價幣別是 USD/US$ 時取 AMT 欄；不是的話 (CNY 等) 改取句尾換算後的
+# US$ 金額 (NT$ 換算後金額不是美金，不會出現在 CNY 單價列，不用處理)。
 _MM01_ITEM_RE = re.compile(
-    r"^(?P<desc>[A-Za-z][A-Za-z0-9/&().,'\- ]*?)\s+"
+    r"^(?P<desc>[A-Za-z][A-Za-z0-9/&().,'+\- ]*?)\s+"
     r"(?P<qty>\d+X\d{2}'?[A-Z]{0,3}|MINI|[\d.,]+\s*[A-Z]+)\s+"
-    r"USD\s+(?P<price>[\d.,]+)\s+(?P<amount>[\d.,]+)\s+"
-    r"(?P<payer>.+?)\s+US\$\s*(?P<prepaid>[\d.,]+)\s*$")
+    r"(?P<cur>[A-Z]{3}|US\$)\s+(?P<price>[\d.,]+)\s+(?P<amt>[\d.,]+)\s+"
+    r"(?P<payer>.+?)\s+(?:US\$|NT\$)\s*(?P<term>[\d,]+(?:\.\d+)?)\s*$")
 
 _MM01_DATE_RE = re.compile(r"(?m)^DATE\s*:\s*(\d{1,2})/(\d{1,2})/(\d{4})\s*$")
 _MM01_SO_RE = re.compile(r"S/O#\s*:\s*(\S+)")
@@ -84,7 +93,7 @@ _MM01_CBM_RE = re.compile(r"\(CBM\)\s*:\s*([\d.,]+)")
 _MM01_CNTR_LINE_RE = re.compile(r"(?m)^CNTR NO\s*:\s*(.+?)\s*$")
 _MM01_ITEM_BLOCK_RE = re.compile(
     r"(?s)ITEM\s+NAME\s+QUANTITY\s+UNIT\s+PRICE\s+AMT\s+PAYER\s+PREPAID\s+AMT\s*\n"
-    r"(.*?)\n\s*(?:US\$|Remark)")
+    r"(.*?)\n\s*(?:US\$|TOTAL:|Remark)")
 
 
 def _mm01_containers(text: str):
@@ -123,9 +132,11 @@ def _mm01_items(text: str) -> List[Dict]:
             continue
         m = _MM01_ITEM_RE.match(line)
         if m:
+            cur = m.group("cur").upper()
+            amount = _mm01_num(m.group("amt")) if cur in ("USD", "US$") else _mm01_num(m.group("term"))
             items.append({
                 "description": m.group("desc").strip(),
-                "amount": _mm01_num(m.group("amount")),
+                "amount": amount,
                 "vat": None,
             })
         elif items:
@@ -134,10 +145,59 @@ def _mm01_items(text: str) -> List[Dict]:
 
 
 def _mm01_total(text: str) -> Optional[float]:
-    """明細表下方獨立一行的合計「US$ x,xxx.xx」(跟品項同一行的 US$ 不算，
-    那些後面還有 PAYER 等其他文字)。"""
-    m = re.search(r"(?m)^\s*US\$\s*([\d,]+\.\d{2})\s*$", text)
+    """明細表下方獨立一行的合計：一般是「US$ x,xxx.xx」；少數帳單 (結算幣別是
+    新台幣) 寫成「TOTAL: US$ x,xxx.xx NT$ x,xxx」(SZXRGN26050014/020)，取
+    US$ 那個數字。跟品項同一行的 US$ 不算，那些後面還有 PAYER 等其他文字。"""
+    m = re.search(r"(?m)^\s*(?:TOTAL:\s*)?US\$\s*([\d,]+\.\d{2})(?:\s+NT\$\s*[\d,]+)?\s*$", text)
     return _mm01_num(m.group(1)) if m else None
+
+
+def _mm01_annot_lines(annots) -> List[str]:
+    """同一視覺列的 PDF 批注 (FreeText annotation，preparer 在 Acrobat 加的
+    額外一行) 依座標還原成一行文字。少數帳單範本列數不夠，preparer 直接用
+    批注補一列費用 (例如 "EXW/LOCAL HANDING")，甚至補合計列，而不是在
+    表格裡新增一列；這段文字不在 PDF 的正常內容流裡，預設 extract_text()
+    不會印出來 (抽樣 2026-12-10 "ONEYSGNG..." 系列)。"""
+    items = [(a["top"], a["x0"], (a.get("contents") or "").strip())
+             for a in annots if (a.get("contents") or "").strip()]
+    if not items:
+        return []
+    items.sort(key=lambda t: (round(t[0] / 5), t[1]))
+    lines: List[str] = []
+    cur_bucket = None
+    cur: List[str] = []
+    for top, _x0, content in items:
+        bucket = round(top / 5)
+        if cur_bucket is not None and bucket != cur_bucket:
+            lines.append(" ".join(cur))
+            cur = []
+        cur_bucket = bucket
+        cur.append(content)
+    if cur:
+        lines.append(" ".join(cur))
+    return lines
+
+
+def _mm01_insert_annot_lines(text: str, lines: List[str]) -> str:
+    """批注還原的行插在既有「結算合計列」或「Remark」之前 (兩者較早出現的
+    那個)，這樣才會落在 _MM01_ITEM_BLOCK_RE 擷取的範圍內，當成一般品項列
+    (或合計列) 處理。"""
+    stop_m = re.search(r"(?m)^\s*(?:US\$|TOTAL:|Remark)", text)
+    pos = stop_m.start() if stop_m else len(text)
+    return text[:pos] + "\n".join(lines) + "\n" + text[pos:]
+
+
+def _mm01_page_text(pdf_path: str) -> List[str]:
+    from extract_utils_streamlit import extract_pages_from_pdf
+    pages = list(extract_pages_from_pdf(pdf_path))
+    try:
+        import pdfplumber
+        with pdfplumber.open(pdf_path) as pdf:
+            annot_lines = [_mm01_annot_lines(p.annots or []) for p in pdf.pages]
+    except Exception:
+        return pages
+    return [_mm01_insert_annot_lines(text, lines) if lines and text else text
+            for text, lines in zip(pages, annot_lines)]
 
 
 def parse_mm01(text: str) -> Dict:
@@ -181,4 +241,5 @@ register_supplier(
     "MM01", _MM01_SUPPLIER,
     detect_mm01, parse_mm01,
     extract_total=_mm01_total,
+    page_text=_mm01_page_text,
 )
