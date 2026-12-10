@@ -7,9 +7,10 @@ suppliers_streamlit.py
   - suppliers_vietnam_streamlit.py：越南供應商 (VN01~VN22)
   - suppliers_cambodia_streamlit.py：柬埔寨供應商 (KH01~)
   - suppliers_china_streamlit.py：中國供應商 (CH01~)
+  - suppliers_myanmar_streamlit.py：緬甸供應商 (MM01~)
   - suppliers_common_streamlit.py：跨國共用小工具
 
-日後新增國家 (孟加拉/緬甸) 時：
+日後新增國家 (孟加拉) 時：
   1. 建一支新檔案 suppliers_<country>_streamlit.py (仿照印尼/越南的寫法，
      最後一樣用 register_supplier() 註冊)。
   2. 在這支檔案最上面加一行
@@ -27,6 +28,7 @@ import suppliers_indonesia_streamlit  # noqa: F401  (觸發印尼供應商 regis
 import suppliers_vietnam_streamlit  # noqa: F401  (觸發越南供應商 register_supplier())
 import suppliers_cambodia_streamlit  # noqa: F401  (觸發柬埔寨供應商 register_supplier())
 import suppliers_china_streamlit  # noqa: F401  (觸發中國供應商 register_supplier())
+import suppliers_myanmar_streamlit  # noqa: F401  (觸發緬甸供應商 register_supplier())
 
 # ===========================================================================
 # 供應商編號 (依進度管控的 Top 供應商清單)
@@ -92,6 +94,9 @@ SUPPLIER_NUMBERS = {
     "DHL_VN": ("VN13", "100007618", "CTY CP GIAO NHẬN TOÀN CẦU DHL (VIỆTNAM)"),
     "EXPEDITORS": ("VN15", "100008945", "CÔNG TY TNHH EXPEDITORS VIỆT NAM"),
     "YUSEN": ("VN20", "100007349", "CHI NHÁNH CÔNG TY TNHH YUSEN LOGISTICS (VIỆTNAM) TẠI THÀNH PHỐ HỒ CHÍ MINH"),
+    # 緬甸第 1 家供應商：曜捷運通 (OPL) 的緬甸 Dest 美金 OUTBOUND INVOICE，同一家公司
+    # 廠商代號跟 OPL/OPL_USD 相同 (2026-12-10 建立)
+    "MM01": ("MM01", "100004377", "OPL曜捷(緬甸)"),
 }
 
 for _key, (_number, _vendor_code, _name) in SUPPLIER_NUMBERS.items():
