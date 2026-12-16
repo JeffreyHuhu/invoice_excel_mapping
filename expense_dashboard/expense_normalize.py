@@ -309,6 +309,61 @@ EXPENSE_ALIASES = {
     "D O H L TERMINAL HANDLING CHARGE CIC FEE": "D/O, H/L, THC, CIC Fee",
     "FREIGHT SEA PER P L": "Freight Sea (per P/L)",
     "FREIGHT AIR PER P L": "Freight Air (per P/L)",
+    # "O/F"、"D/O" 這類斜線縮寫：expense_key() 比對時把 "/" 換成空白
+    # (上面 _title() 前的清洗流程)，沒有另外補規則的話斜線就直接消失
+    # (使用者 2026-12-16 查出：合併後顯示成 "O F"/"D O")。
+    "O F": "O/F",
+    "O F EXWORK": "O/F + Exwork",
+    "A F": "A/F",
+    "A F CHARGE": "A/F",
+    "D O": "D/O",
+    "D O FEE": "D/O",
+    "D O DELIVERY ORDER FEE": "D/O Delivery Order Fee",
+    "D O AND BREAK BULK AWB": "D/O & Break Bulk AWB",
+    "D O H L FEE": "D/O, H/L Fee",
+    "D O HDLG FEE": "D/O, HDLG Fee",
+    # "DO" (原帳單就沒印斜線) 跟 "D/O" 是同一種交貨費，兩種寫法併成同一個
+    # 顯示名稱 (使用者 2026-12-16 確認)。
+    "DO": "D/O",
+    "DO FEE": "D/O",
+    # 縮寫沒列進 _ACRONYMS，_title() 會被當一般單字轉成 "Cic"/"Exw"/"Ams"/
+    # "Lolo"；順便把 FEE 字尾的同義寫法併成同一個 (使用者 2026-12-16 確認)。
+    "CIC": "CIC Fee",
+    "CIC FEE": "CIC Fee",
+    "EXW": "EXW",
+    "EXW CHARGE": "EXW",
+    "AMS": "AMS Fee",
+    "AMS FEE": "AMS Fee",
+    "LOLO": "LOLO Fee",
+    "LOLO FEE": "LOLO Fee",
+    # FEE/CHARGE 字尾同義合併 (使用者 2026-12-16 掃描越南分年大表確認)：同一種
+    # 費用只是帳單上有沒有寫 "FEE"/"CHARGE"，合併成同一個顯示名稱。
+    "MISCELLANEOUS": "Miscellaneous Fee",
+    "SERVICE CHARGE FEE": "Service Fee",
+    "SERVICE CHARGE": "Service Fee",
+    "FREIGHT": "Freight Charge",
+    "TRUCKING": "Trucking Fee",
+    "CFS FEE": "CFS",
+    "TERMINAL HANDLING CHARGE FEE": "Terminal Handling Charge",
+    "STORAGE": "Storage Fee",
+    "LOCAL": "Local Charge",
+    "OTHER CHARGE": "Other",
+    "HANDLING": "Handling Fee",
+    "HANDLING CHARGE": "Handling Fee",
+    "LIFT ON": "Lift On Fee",
+    "LSS FEE": "LSS",
+    "LIFT ON OFF": "Lift On Off Fee",
+    "SEAL FEE": "Seal Charge",
+    "SEAL": "Seal Charge",
+    "FUMIGATION": "Fumigation Fee",
+    "FCR TRUCKING BILL": "FCR Trucking Bill Fee",
+    "TELEX": "Telex Fee",
+    "ADDITIONAL CHARGE": "Additional Fee",
+    "TOLL": "Toll Fee",
+    "AWB": "AWB Fee",
+    "LOADING CHARGE": "Loading Fee",
+    "LOADING": "Loading Fee",
+    "DRAYAGE": "Drayage Charge",
     # 中國 CH01：POL-/POD- 字首分別是起運港/目的港費用，跟既有 ORIGIN/DESTINATION
     # 命名慣例合併；OCR 常見字母/數字混淆的錯字 (O 讀成 0) 也在這裡一併對應
     # (使用者 2026-12-08，整併 CH01_CH02_CH03_資料模板彙總.xlsx 用)。
