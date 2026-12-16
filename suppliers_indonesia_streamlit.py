@@ -9058,7 +9058,7 @@ def _opl_extract_grand_total(text: str) -> Optional[float]:
 
 
 register_supplier(
-    "OPL", "ORIENTAL POWER LOGISTICS", detect_opl, parse_opl,
+    "OPL", "PT. NCL INTER LOGISTIK INDONESIA", detect_opl, parse_opl,
     extract_total=_opl_extract_total,
     extract_vat_total=_opl_vat_total,
     extract_grand_total=_opl_extract_grand_total,
@@ -9068,11 +9068,109 @@ register_supplier(
 # 美金 DN 拆出成獨立供應商 OPL_USD (2026-10-31，使用者要求)：解析邏輯共用上面的 parse_opl
 # (它會走 _is_opl_dn 分支)，只有偵測與供應商 key 不同。OPL (NCL 印尼當地帳單) 不再吃 DN。
 register_supplier(
-    "OPL_USD", "OPL曜捷", detect_opl_usd, parse_opl,
+    "OPL_USD", "ORIENTAL POWER LOGISTICS CO., LTD.", detect_opl_usd, parse_opl,
     extract_total=_opl_extract_total,
     extract_vat_total=_opl_vat_total,
     extract_grand_total=_opl_extract_grand_total,
     page_text=_opl_pages, invoice_page=_is_opl_dn,
+)
+
+# ===========================================================================
+# 供應商 FEDEX：PT. FedEx Express International (印尼區TOP20 第17名，2026-12-17 新增)
+# ===========================================================================
+# 版面：原生可擷取文字的英文 Invoice，有 "(FREIGHT)" 跟 "(DUTY / TAX / OTHER
+# CHARGES)" 兩種子版型，欄位結構相同，這裡不用特別分辨。第 1 頁是整張發票的
+# 彙總 (Sub Total / PPN (VAT) / Grand Total (IDR))，第 2 頁起是逐票明細，
+# 每一票 (Air Waybill) 各自一個區塊：
+#   "Ship Date MM/DD/YYYY ... Air Waybill Number <單號> ...
+#    Freight Charges <金額> (不一定有)
+#    Discounts <名稱> (<金額>) (不一定有，括號表示要減)
+#    Other Charges <名稱> <金額> (可有多筆，DUTY/TAX 版型全部費用都在這裡)
+#    Indonesia VAT <金額>
+#    Total <金額>"
+# 左右兩欄文字會合成一行 (收件人地址等雜訊會黏在金額關鍵字前面)，但金額
+# 關鍵字跟自己的數字仍在同一行結尾，用 search/findall 找關鍵字不用管前面
+# 黏到什麼；"Air Waybill Number" 與下一個 "Ship Date" 之間就是這一票的區塊。
+# 已驗證：每一票 (Freight Charges - Discounts + 所有 Other Charges) + VAT
+# = 該票 Total；全部票的 Total 加總 = 第 1 頁 Grand Total (IDR)。
+#
+# 使用者資料夾裡還有一種「幾乎沒有文字、只有條碼」的小檔案 (檔名帶月份，
+# 例如 "871759426 Ags2025.pdf")，疑似掃描封面或下載收據，不是正式發票內容，
+# 這次沒有可靠樣本佐證格式，不在這裡處理；遇到時會落在「未知供應商」，
+# 不影響其他已辨識的發票 (不要為了吃下這種檔案亂猜 regex)。
+def detect_fedex(text: str) -> bool:
+    upper = text.upper()
+    return "FEDEX EXPRESS INTERNATIONAL" in upper and "INVOICE" in upper
+
+
+_FEDEX_BODY_START_RE = re.compile(r"Details?\s+by\s+Payment\s+Type")
+_FEDEX_SHIP_SPLIT_RE = re.compile(r"(?=Ship Date\s+\d{1,2}/\d{1,2}/\d{4})")
+_FEDEX_AWB_RE = re.compile(r"Air Waybill Number\s+(\S+)")
+_FEDEX_SHIP_DATE_RE = re.compile(r"Ship Date\s+(\d{1,2})/(\d{1,2})/(\d{4})")
+_FEDEX_FREIGHT_RE = re.compile(r"Freight Charges\s+(-?[\d,]+)\s*$", re.MULTILINE)
+_FEDEX_DISCOUNT_RE = re.compile(r"Discounts\s+(.+?)\s*\(([\d,]+)\)\s*$", re.MULTILINE)
+_FEDEX_OTHER_RE = re.compile(r"Other Charges\s+(.+?)\s+(-?[\d,]+)\s*$", re.MULTILINE)
+_FEDEX_VAT_RE = re.compile(r"Indonesia VAT\s+(-?[\d,]+)\s*$", re.MULTILINE)
+
+
+def _fedex_amount(s: Optional[str]) -> Optional[int]:
+    if not s:
+        return None
+    try:
+        return int(s.replace(",", ""))
+    except ValueError:
+        return None
+
+
+def parse_fedex(text: str) -> Dict:
+    header = {
+        "supplier": "PT. FedEx Express International",
+        "invoice_no": _search(r"Invoice Number:\s*(\d+)", text),
+        "invoice_date": _search(r"Invoice Date:\s*(\d{1,2}\s+[A-Za-z]+\s+\d{4})", text),
+        "consignee": _search(r"Account Number:\s*\S+\s*\n\s*(.+)", text),
+    }
+    items: List[Dict] = []
+    start_m = _FEDEX_BODY_START_RE.search(text)
+    body = text[start_m.start():] if start_m else ""
+    for chunk in _FEDEX_SHIP_SPLIT_RE.split(body):
+        if "Air Waybill Number" not in chunk:
+            continue
+        awb_m = _FEDEX_AWB_RE.search(chunk)
+        date_m = _FEDEX_SHIP_DATE_RE.search(chunk)
+        common = {
+            "bl_no": awb_m.group(1) if awb_m else None,
+            "onboard_date": (_format_date_en(date_m.group(2), date_m.group(1), date_m.group(3))
+                             if date_m else None),
+        }
+        freight_m = _FEDEX_FREIGHT_RE.search(chunk)
+        if freight_m:
+            items.append({"description": "Freight Charges",
+                          "amount": _fedex_amount(freight_m.group(1)), "vat": None, **common})
+        for desc, amt in _FEDEX_DISCOUNT_RE.findall(chunk):
+            items.append({"description": f"Discounts {desc.strip()}",
+                          "amount": -(_fedex_amount(amt) or 0), "vat": None, **common})
+        for desc, amt in _FEDEX_OTHER_RE.findall(chunk):
+            items.append({"description": f"Other Charges {desc.strip()}",
+                          "amount": _fedex_amount(amt), "vat": None, **common})
+        vat_m = _FEDEX_VAT_RE.search(chunk)
+        if vat_m:
+            items.append({"description": "Indonesia VAT",
+                          "amount": None, "vat": _fedex_amount(vat_m.group(1)), **common})
+    return {"header": header, "items": items}
+
+
+def _fedex_extract_total(text: str) -> Optional[int]:
+    return _fedex_amount(_search(r"Sub Total\s*(-?[\d,]+)", text))
+
+
+def _fedex_extract_grand_total(text: str) -> Optional[int]:
+    return _fedex_amount(_search(r"Grand Total \(IDR\)\s*([\d,]+)", text))
+
+
+register_supplier(
+    "FEDEX", "PT. FedEx Express International", detect_fedex, parse_fedex,
+    extract_total=_fedex_extract_total,
+    extract_grand_total=_fedex_extract_grand_total,
 )
 
 
