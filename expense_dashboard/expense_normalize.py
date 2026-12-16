@@ -516,6 +516,12 @@ def expense_key(description) -> Optional[str]:
     text = text.replace("/", " ")
     text = re.sub(r"\s+", " ", text).strip()
     text = text.replace("@", ".")
+    # PPN/VAT 後面只有數字、帳單沒印 "%" 的，視為同一個稅率 (例如 "PPN 1.1"
+    # 跟 "PPN 1.1 %" 是同一個 1.1%，只是有沒有印 % 的差異)；% 前面多餘的
+    # 空格也拿掉，兩種寫法才能合併成同一個顯示名稱 (使用者 2026-12-16 確認)。
+    if re.match(r"^(PPN|VAT) [\d.]+$", text):
+        text = text + "%"
+    text = re.sub(r"(?<=\d)\s+%", "%", text)
     # Trucking 類費用名稱後面黏著的日期/金額只拿掉尺寸後面多出來的部分，
     # 範圍限定在含 "TRUCKING" 的名稱，避免動到其他費用裡本來就有意義的數字。
     if "TRUCKING" in text:
