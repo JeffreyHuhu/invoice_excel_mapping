@@ -284,6 +284,14 @@ _NOISE_RES = (
 # (使用者 2026-12-16 確認：約 240 筆)。
 _REF_NUMBER_RE = re.compile(r"\b(\w*?)\d{6,}\b")
 
+# Trucking 類費用名稱後面常黏著「日期」或「金額」(例如 'Trucking Charge Cdd
+# 23 04'、'...Trucking Fee FCL 1x20 2 940 000')，造成分散成幾十種；貨櫃尺寸
+# (20/40/45) 是定價依據要保留，只拿掉尺寸「後面」多出來的日期/金額
+# (使用者 2026-12-16 確認：約 3,758 筆，只限 Trucking 相關名稱，避免影響其他
+# 費用的數字)。
+_SIZE_KEEP_RE = re.compile(r"\b(20|40|45)\b(?:\s+\d{1,4}%?)+$")
+_TRAILING_NOISE_RE = re.compile(r"(?:\s+\d{1,4}%?){2,}$")
+
 # 正規化後的 key -> 統一顯示名稱 (同性質費用合併在這裡加)
 EXPENSE_ALIASES = {
     "CFS RECEIVING CHARGE": "CFS Receiving Charge",
@@ -405,6 +413,43 @@ EXPENSE_ALIASES = {
     "DESTIONATIONA DOCUMENTATION FEE": "Destination Documentation Fee",  # 錯字：DESTINATION
     "ATRLINE DOCUMENTATION CHARGE": "Airline Documentation Charge",  # 錯字：AIRLINE
     "CUSTOMS CLEARNACE": "Customs Clearance",  # 錯字：CLEARANCE
+    # 印尼：FEE/CHARGE/COST 字尾同義合併、拼字變體 (使用者 2026-12-16 掃描
+    # 印尼TOP15供應商_資料模板_分年_1120.xlsx 確認)。
+    "STORAGE CHARGE": "Storage Fee",
+    "TRUCKING CHARGE": "Trucking Fee",
+    "COLLECTION CHARGE": "Collection Fee",
+    "COLLECTION COST": "Collection Fee",
+    "FUEL": "Fuel Surcharge",
+    "HANDLING COST": "Handling Fee",
+    "AGENCY": "Agency Fee",
+    "AGENCY CHARGE": "Agency Fee",
+    "ADMINISTRATION": "Administration Fee",
+    "ADMINISTRATION CHARGE": "Administration Fee",
+    "TRUCK": "Truck Charge",
+    "EXPORT CUSTOMS CLEARANCE CHARGE": "Export Customs Clearance",
+    "FCL HANDLING FEE": "FCL Handling",
+    "VGM": "VGM Fee",
+    "GATE CHARGE PARKING": "Gate Charge Parking Fee",
+    "GATE CHARGE PARKING CHARGE": "Gate Charge Parking Fee",
+    "BL CHARGE": "BL",
+    "PICK UP": "Pick Up Charge",
+    "WAREHOUSE": "Warehouse Fee",
+    "WAREHOUSE CHARGE": "Warehouse Fee",
+    "OVERTIME": "Overtime Charge",
+    "SECURITY FILING": "Security Filing Fee",
+    "POD CFS CHARGE": "Pod CFS Fee",
+    "NON REIMBURSEMENT AE AWB": "Non Reimbursement AE AWB Fee",
+    "OTHER COST": "Other",
+    "BOOKING CANCELLATION": "Booking Cancellation Fee",
+    "CLEANING": "Cleaning Charge",
+    "EDI FEE": "EDI",
+    "TELEX RELEASE FEE": "Telex Release",
+    "GATE IN": "Gate In Charge",
+    "LABOUR": "Labour Charge",
+    "SPDO": "Spdo Charge",
+    "CANCELLATION FEE": "Cancellation Charge",
+    "AIR FREIGHT": "Airfreight",
+    "OF": "O/F",
 }
 
 # 費用大類：(大類名稱, 關鍵字 regex)，由上往下比對，先符合的先用
@@ -461,9 +506,21 @@ def expense_key(description) -> Optional[str]:
     # (CH02/CH03 中文費用名稱查出，2026-12-08)。保留中文字元，不要清掉。
     # "%" 原本不在允許清單，稅率 (例如 "VAT 8%") 的 % 會被整個清掉
     # (使用者 2026-12-16 查出：合併後顯示成 "Vat 8")。
-    text = re.sub(r"[^A-Z0-9/% 一-鿿]+", " ", text)
+    # PPN/VAT 稅率的小數點 (例如 "PPN 1,2%") 會被下面這條規則當標點清成空白，
+    # 害小數被拆成兩個數字 (變成 "PPN 1 2 %")；只在 PPN/VAT 開頭時用 "@"
+    # 佔位保留小數點，清完標點後換回 "."，不影響其他地方的 "."/"," 清理
+    # (例如金額裡的千分位) (使用者 2026-12-16 確認)。
+    if re.match(r"^(PPN|VAT)\b", text):
+        text = re.sub(r"(?<=\d)[.,](?=\d)", "@", text)
+    text = re.sub(r"[^A-Z0-9/%@ 一-鿿]+", " ", text)
     text = text.replace("/", " ")
     text = re.sub(r"\s+", " ", text).strip()
+    text = text.replace("@", ".")
+    # Trucking 類費用名稱後面黏著的日期/金額只拿掉尺寸後面多出來的部分，
+    # 範圍限定在含 "TRUCKING" 的名稱，避免動到其他費用裡本來就有意義的數字。
+    if "TRUCKING" in text:
+        text = _SIZE_KEEP_RE.sub(r"\1", text)
+        text = _TRAILING_NOISE_RE.sub("", text).strip()
     for pattern, repl in _EXPANSION_RES:
         text = pattern.sub(repl, text)
     text = re.sub(r"\s+", " ", text).strip()
