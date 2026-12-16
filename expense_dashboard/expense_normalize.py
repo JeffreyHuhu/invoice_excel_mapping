@@ -263,18 +263,26 @@ _EXPANSIONS = (
 )
 _EXPANSION_RES = tuple((re.compile(p), r) for p, r in _EXPANSIONS)
 
-# 費用名稱裡要拿掉的雜訊：括號內容、追蹤號碼這類「字母+長串數字」、
-# 純數字/金額、幣別
+# 費用名稱裡要拿掉的雜訊：括號內容、純數字/金額、幣別
 _NOISE_RES = (
     re.compile(r"\(.*?\)"),
-    re.compile(r"\b[A-Z]{0,4}\d{6,}\b"),
     re.compile(r"\b(?:USD|IDR|RP|SGD|EUR)\b"),
     # 備註用的日期，例如 'ADMINISTRATION FEE - 9 okt'
     re.compile(r"\b\d{1,2}\s*(?:JAN|FEB|MAR|APR|MAY|MEI|JUN|JUL|AUG|AGU|AGT|SEP|"
                r"OCT|OKT|NOV|NOP|DEC|DES)[A-Z]*\b(?:\s*\d{2,4}\b)?"),
     # 附加費的費率，例如越南燃油附加費 'PHỤ PHÍ XĂNG DẦU UP 12%' / 'UP 15%'
     re.compile(r"\bUP\s*\d+(?:[.,]\d+)?\s*%?"),
+    # SURCHARGE 類費用直接把費率寫在名稱後面 (沒加括號)，例如 'FUEL SURCHARGE
+    # 29.75%'：費率會隨月份浮動，不是費用種類的差異，拿掉比率才能跟括號格式
+    # 的 'FUEL SURCHARGE(29.75%)' 合併成同一項 (使用者 2026-12-16 確認)。
+    re.compile(r"(?<=SURCHARGE)\s*\d+(?:[.,]\d+)?\s*%"),
 )
+
+# 追蹤號碼 (發票號/提單號/貨櫃號等) 直接黏在費用名稱後面、沒有分隔空格時
+# (例如 'CHUNG1072126891'、'63Z8217484')，只拿掉結尾那串 6 位以上的數字，
+# 保留前面的英文字/代碼，這樣同一費用不同追蹤號碼才能合併成同一項
+# (使用者 2026-12-16 確認：約 240 筆)。
+_REF_NUMBER_RE = re.compile(r"\b(\w*?)\d{6,}\b")
 
 # 正規化後的 key -> 統一顯示名稱 (同性質費用合併在這裡加)
 EXPENSE_ALIASES = {
@@ -437,13 +445,23 @@ def expense_key(description) -> Optional[str]:
     text = "".join(ch for ch in unicodedata.normalize("NFKD", text)
                    if not unicodedata.combining(ch))
     text = text.upper().replace("&", " AND ")
+    # 少數帳單把費率寫在最前面、真正的費用名稱放在括號裡 (例如
+    # "2% (Invoice fee)")。括號不是雜訊，是費用名稱本體；下面的括號雜訊
+    # 規則會把它整個清掉，只留比率 "2%" (使用者 2026-12-16 查出：9.7 萬筆
+    # 受影響)。偵測到「純比率 + 括號」這種結構時，改用括號內的文字。
+    swap_m = re.match(r"^\d+(?:[.,]\d+)?\s*%\s*\((.+)\)$", text)
+    if swap_m and swap_m.group(1).strip():
+        text = swap_m.group(1).strip()
     for noise in _NOISE_RES:
         text = noise.sub(" ", text)
+    text = _REF_NUMBER_RE.sub(r"\1", text)
     # 中文等 CJK 字元原本不在允許清單裡，整段費用名稱全部變成空白，
     # 不同的中文費用名稱都會被清成同一個空字串 (None)，因此都歸進
     # UNKNOWN_EXPENSE，彼此之間「被合併」成同一筆，但其實語意完全不同
     # (CH02/CH03 中文費用名稱查出，2026-12-08)。保留中文字元，不要清掉。
-    text = re.sub(r"[^A-Z0-9/ 一-鿿]+", " ", text)
+    # "%" 原本不在允許清單，稅率 (例如 "VAT 8%") 的 % 會被整個清掉
+    # (使用者 2026-12-16 查出：合併後顯示成 "Vat 8")。
+    text = re.sub(r"[^A-Z0-9/% 一-鿿]+", " ", text)
     text = text.replace("/", " ")
     text = re.sub(r"\s+", " ", text).strip()
     for pattern, repl in _EXPANSION_RES:
