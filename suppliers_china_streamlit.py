@@ -404,7 +404,11 @@ def parse_ch02(text: str) -> Dict:
     }
     header["invoice_no"] = _search(r"业务编号:\s*(\S+)", text)
     header["consignee"] = _search(r"TO:\s*(.+)", text)
-    header["order_no"] = _search(r"客户编号:\s*(\S+)", text) or "N/A"
+    # 客户编号常是空白 (行尾沒有值)："\s*" 會跨行吃到下一行的「船名航次:」
+    # 當成誤判的 ORDER NO，改成只認同一行的水平空白，空白時維持 None ->
+    # "N/A" (2026-12-17 答案：中國_OPL_1208 批次 CH02-辨識等級(高) 全部 18
+    # 份都有這個誤判)。
+    header["order_no"] = _search(r"客户编号:[ \t]*(\S+)", text) or "N/A"
 
     date_m = re.search(r"发送日期:\s*(\d{4})-(\d{2})-(\d{2})", text)
     header["invoice_date"] = _format_date_en(date_m.group(3), date_m.group(2), date_m.group(1)) if date_m else None
