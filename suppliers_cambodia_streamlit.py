@@ -114,25 +114,38 @@ def _kh01_invoice_blocks(text: str) -> List[str]:
     (裁剪成小樣本後 pdfplumber 重新擷取的文字會有極小差異，逐字比對會失效)，
     改用結構訊號判斷——"Grand Total Charge" 只會印在一張發票的最後一頁；
     同發票號碼的區塊裡已經看過一次，又出現第二次，就是來源重複頁，略過整頁
-    不疊加金額。"""
+    不疊加金額。
+    重複的不一定緊接在後面：同一份 PDF 也會把一整批發票 (例如 11 張) 原封不動
+    再收錄一次，中間夾著其他不重複的發票 (同一份檔案裡 26-14154~26-14164 那
+    11 張整批重複，兩次出現中間還夾了 26-14552 等其他發票)。所以已經收尾的
+    發票號碼也要記住；同一個號碼之後再出現、且那一頁本身就有 "Grand Total
+    Charge" (代表是完整的一張)，一樣當重複頁整頁略過。"""
     pages = [p for p in _KH01_PAGE_RE.split(text) if p.strip()]
     if not pages:
         pages = [text]
     blocks: List[str] = []
+    seen_nos: set = set()
     cur_no: Optional[str] = None
     buf: List[str] = []
+    skipping = False
     for page in pages:
         m = _KH01_TAX_INV_NO_RE.search(page)
         no = m.group(1) if m else None
-        if no and no != cur_no and buf:
-            blocks.append("\n".join(buf))
-            buf = []
-        elif (no and no == cur_no and "Grand Total Charge" in page
-              and any("Grand Total Charge" in p for p in buf)):
+        if no and no != cur_no:
+            if buf:
+                blocks.append("\n".join(buf))
+                if cur_no:
+                    seen_nos.add(cur_no)
+                buf = []
+            skipping = no in seen_nos
+            cur_no = no
+        if skipping:
             continue
-        cur_no = no or cur_no
+        if (no and no == cur_no and "Grand Total Charge" in page
+                and any("Grand Total Charge" in p for p in buf)):
+            continue
         buf.append(page)
-    if buf:
+    if not skipping and buf:
         blocks.append("\n".join(buf))
     return blocks
 
