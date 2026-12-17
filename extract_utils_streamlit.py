@@ -3805,6 +3805,7 @@ def find_best_extraction(
             # 靠 compare_multi_invoice_rows() 自己用 invoice_no 分組比對。
             key = supplier_key
             rows = _parse_multi_page_pdf(pdf_path, key, **cfg)
+            _normalize_descriptions(key, rows)
         else:
             text = extract_text_from_pdf(pdf_path, **cfg)
             key = supplier_key or detect_supplier(text)
@@ -3813,6 +3814,7 @@ def find_best_extraction(
             else:
                 parsed = {"header": {}, "items": [{}]}
             rows = expand_to_rows(parsed)
+            _normalize_descriptions(key, rows)
         detected_key = detected_key or key
 
         has_ref = reference_rows is not None and not reference_rows.empty

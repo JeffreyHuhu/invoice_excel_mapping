@@ -82,11 +82,14 @@ _KH01_FCL_RE = re.compile(r"^(\d+)X(\d+'?[A-Z]+)$")
 
 
 def _kh01_match_items(block: str) -> List[Dict]:
-    """逐行比對 _KH01_ITEM_RE。品名太長時帳單會印成兩行 (最後一兩個字跟數字
-    擠在同一行)，例如 "IMPORT CLEARANCE +\nTRUCKING FEE 1.000 x ..."、
-    "CUSTOMS VALUATION\nPERMIT 1.000 x ..."：比對到的那一行只抓到品名的
-    後半段，這裡接回前一行補成完整品名 (前一行不是表頭、不是高棉文亂碼、
-    也不是另一筆已比對到的品項時才接，2026-12-04)。"""
+    """逐行比對 _KH01_ITEM_RE。品名太長時帳單會印成兩行甚至三行 (最後一兩個
+    字跟數字擠在同一行)，例如 "IMPORT CLEARANCE +\nTRUCKING FEE 1.000 x ..."、
+    "CUSTOMS VALUATION\nPERMIT 1.000 x ..."，或三行的
+    "TRUCKING FEE COMBINE\nWITH 36ROLLS , 7CTNS ,\n5CTNS 1.000 x ..."
+    (2026-12-17 20SEA26100096.pdf 等 4 份)：比對到的那一行只抓到品名的最後
+    一段，往前逐行接回去，直到遇到表頭、高棉文亂碼、空行、或另一筆已比對到
+    的品項為止才停 (2026-12-04 先做了只接一行的版本，2026-12-17 擴充成可以
+    接多行)。"""
     items = []
     lines = block.splitlines()
     for i, line in enumerate(lines):
@@ -94,10 +97,19 @@ def _kh01_match_items(block: str) -> List[Dict]:
         if not m:
             continue
         desc = m.group("desc").strip()
-        prev = lines[i - 1].strip() if i > 0 else ""
-        is_header = "DESCRIPTION" in prev and "Total(USD)" in prev
-        if prev and not is_header and "(cid:" not in prev and not _KH01_ITEM_RE.match(prev):
-            desc = f"{prev} {desc}"
+        prefix: List[str] = []
+        j = i - 1
+        while j >= 0:
+            prev = lines[j].strip()
+            if not prev:
+                break
+            is_header = "DESCRIPTION" in prev and "Total(USD)" in prev
+            if is_header or "(cid:" in prev or _KH01_ITEM_RE.match(prev):
+                break
+            prefix.append(prev)
+            j -= 1
+        if prefix:
+            desc = " ".join(reversed(prefix)) + " " + desc
         items.append({
             "description": desc,
             "amount": _kh01_num(m.group("amount")),
