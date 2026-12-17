@@ -108,7 +108,13 @@ def _kh01_match_items(block: str) -> List[Dict]:
 
 def _kh01_invoice_blocks(text: str) -> List[str]:
     """依 'TAX INV NO.' 把連續同號的頁面合併成一個區塊，這樣續頁 (沒有
-    HBL INFO/Container No) 也能在合併後的區塊文字裡找到第 1 頁的值。"""
+    HBL INFO/Container No) 也能在合併後的區塊文字裡找到第 1 頁的值。
+    月結彙總 PDF 偶爾會把同一張 "Page: 1/1" 發票整頁重複收錄兩次 (2026-12-17
+    "09. INV ORIENTAL PP+SIH IN SEP-26.pdf" 26-14556)：不用整頁文字逐字比對
+    (裁剪成小樣本後 pdfplumber 重新擷取的文字會有極小差異，逐字比對會失效)，
+    改用結構訊號判斷——"Grand Total Charge" 只會印在一張發票的最後一頁；
+    同發票號碼的區塊裡已經看過一次，又出現第二次，就是來源重複頁，略過整頁
+    不疊加金額。"""
     pages = [p for p in _KH01_PAGE_RE.split(text) if p.strip()]
     if not pages:
         pages = [text]
@@ -121,6 +127,9 @@ def _kh01_invoice_blocks(text: str) -> List[str]:
         if no and no != cur_no and buf:
             blocks.append("\n".join(buf))
             buf = []
+        elif (no and no == cur_no and "Grand Total Charge" in page
+              and any("Grand Total Charge" in p for p in buf)):
+            continue
         cur_no = no or cur_no
         buf.append(page)
     if buf:
