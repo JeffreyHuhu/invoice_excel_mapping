@@ -70,6 +70,8 @@ SUPPLIER_NUMBERS = {
     "FEMARIA": ("ID20", "100019597", "PT. FEMARIA BUANA CARGO"),
     # 印尼區TOP20.xlsx 第 17 名，2026-12-17 新增，廠商代號待補 (目前沒有可靠來源，不要編造)
     "FEDEX": ("ID17", "", "PT. FEDEX EXPRESS INTERNATIONAL"),
+    # 印尼區TOP20.xlsx 第 19 名，2026-12-17 新增，廠商代號待補 (目前沒有可靠來源，不要編造)
+    "SINAR_JAYA": ("ID19", "", "PT. SINAR JAYA MAKMUR ABADI"),
     "EXPRESS_MAXIMUM": ("ID21", "100019046", "PT EXPRESS MAXIMUM"),
     "PAN_EKSPRES": ("ID28", "100030970", "PT PAN EKSPRES INTERNATIONAL"),
     "HYPER_MEGA": ("ID31", "100019295", "PT. HYPER MEGA SHIPPING"),
@@ -104,6 +106,10 @@ SUPPLIER_NUMBERS = {
     # 緬甸第 1 家供應商：曜捷運通 (OPL) 的緬甸 Dest 美金 OUTBOUND INVOICE，同一家公司
     # 廠商代號跟 OPL/OPL_USD 相同 (2026-12-10 建立)
     "MM01": ("MM01", "100004377", "OPL曜捷(緬甸)"),
+    # 緬甸第 2 家供應商：DSV Air & Sea (Myanmar) Limited，依幣別分 MM02_USD／
+    # MM02_MMK (2026-12-18 建立)；廠商代號待使用者補 (暫留空字串)
+    "MM02_USD": ("MM02", "", "DSV Air & Sea (Myanmar) Limited"),
+    "MM02_MMK": ("MM02", "", "DSV Air & Sea (Myanmar) Limited"),
 }
 
 for _key, (_number, _vendor_code, _name) in SUPPLIER_NUMBERS.items():

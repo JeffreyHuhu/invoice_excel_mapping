@@ -13,7 +13,9 @@ import re
 from typing import Dict, List, Optional
 
 from extract_utils_streamlit import register_supplier
-from suppliers_common_streamlit import _format_date_en, _format_date_en_from_month_name
+from suppliers_common_streamlit import (
+    _format_date_en, _format_date_en_from_month_name, _dsv_parse_date,
+)
 
 
 # ===========================================================================
@@ -242,4 +244,223 @@ register_supplier(
     detect_mm01, parse_mm01,
     extract_total=_mm01_total,
     page_text=_mm01_page_text,
+)
+
+
+# ===========================================================================
+# 供應商 MM02：DSV Air & Sea (Myanmar) Limited 的 "INVOICE"，依幣別分成
+# MM02_USD (美金) / MM02_MMK (緬甸幣) 兩個供應商代號，共用同一套
+# detect/parse (使用者修改說明指定：版面相同，只依幣別分代號)
+# ===========================================================================
+#
+# 版面：可編輯PDF (有文字層)，每份PDF有2頁 (ORIGINAL/EMAIL COPY，內容完全
+# 相同)，用invoice_page只留ORIGINAL頁 (EMAIL COPY當附件，不擷取)。
+#
+# 幣別用CHARGES表頭 ("CHARGES IN USD／CHARGES IN MMK"、"TOTAL USD／TOTAL
+# MMK") 判斷代號：USD帳單Bill-to是IDEA (MACAO COMMERCIAL OFFSHORE) LTD，
+# 用ULTIMATE SHIPPER／ULTIMATE CONSIGNEE欄名；MMK帳單Bill-to是MYANMAR POU
+# CHEN CO.,LTD O/B IDEA (MCO) LTD，用SHIPPER／CONSIGNEE欄名，很多欄位空白。
+#
+# VAT：每個品項自帶CMT欄 ("5%=9.95"→9.95、"Zero Rated"→0)，放同一列 (見
+# CLAUDE.md VAT分類第1種)。查核：費用加總=SUBTOTAL (extract_total)；
+# 費用加總+CMT加總=TOTAL USD／MMK (extract_grand_total)。
+#
+# 不填 (照修改說明)：CMT#、CUSTOMER ID、SHIPMENT、REGISTRATION#、
+# DUE DATE、TERMS、CONSOL NUMBER、PRINTED BY、GOODS DESCRIPTION、WEIGHT、
+# CHARGEABLE、PACKAGES、CO2、銀行資料。ULTIMATE CONSIGNEE (Adidas等) 不填。
+
+_MM02_SUPPLIER = "DSV Air & Sea (Myanmar) Limited"
+
+
+def _mm02_detect_base(text: str) -> bool:
+    upper = text.upper()
+    return "DSV AIR & SEA (MYANMAR) LIMITED (MM1)" in upper and bool(
+        re.search(r"INVOICE\s+MM\d+\s+(?:ORIGINAL|EMAIL COPY)", upper))
+
+
+def detect_mm02_usd(text: str) -> bool:
+    upper = text.upper()
+    return _mm02_detect_base(text) and ("CHARGES IN USD" in upper or "TOTAL USD" in upper)
+
+
+def detect_mm02_mmk(text: str) -> bool:
+    upper = text.upper()
+    return _mm02_detect_base(text) and ("CHARGES IN MMK" in upper or "TOTAL MMK" in upper)
+
+
+def _mm02_invoice_page(text: str) -> bool:
+    """只留ORIGINAL頁，EMAIL COPY (內容完全相同) 當附件不擷取。"""
+    upper = text.upper()
+    return "ORIGINAL" in upper and "EMAIL COPY" not in upper
+
+
+def _mm02_num(value) -> Optional[float]:
+    if value is None:
+        return None
+    try:
+        return float(str(value).replace(",", ""))
+    except ValueError:
+        return None
+
+
+_MM02_INVOICE_NO_RE = re.compile(r"INVOICE\s+(MM\d+)\s+ORIGINAL")
+_MM02_DATE_LINE_RE = re.compile(
+    r"(?m)^(?P<consignee>.+?)\s+INVOICE DATE(?P<date>\d{1,2}-[A-Za-z]{3}-\d{2})\s*$")
+_MM02_ORDER_RE = re.compile(
+    r"(?s)ORDER NUMBERS / OWNER'S REFERENCE\s*\n(?P<order>.*?)\s*GOODS DESCRIPTION")
+_MM02_ONBOARD_RE = re.compile(
+    r"SHIPPED ON BOARD DATE\s*:?\s*(?P<day>\d{1,2})\s+(?P<mon>[A-Za-z]{3})\s+(?P<year>\d{4})")
+_MM02_VOLUME_RE = re.compile(r"[\d,.]+\s*KG\s+(?P<vol>[\d,.]+)\s*M3")
+_MM02_ROUTE_FULL_RE = re.compile(
+    r"(?m)^[A-Z]{4,5}\s*=\s*(?P<pol>.+?)\s+(?P<etd>\d{1,2}-[A-Za-z]{3}-\d{2})\s+"
+    r"[A-Z]{4,5}\s*=\s*(?P<pod>.+?)\s+(?P<eta>\d{1,2}-[A-Za-z]{3}-\d{2})\s*$")
+_MM02_ROUTE_PARTIAL_RE = re.compile(
+    r"(?m)^[A-Z]{4,5}\s*=\s*(?P<pol>.+?)\s+(?P<etd>\d{1,2}-[A-Za-z]{3}-\d{2})\s+"
+    r"(?P<eta>\d{1,2}-[A-Za-z]{3}-\d{2})\s*$")
+_MM02_CONTAINERS_RE = re.compile(r"(?s)CONTAINERS\s*\n(?P<block>.*?)\n(?:Total CO|$)")
+_MM02_SHIPPING_RE = re.compile(r"OCEAN BILL OF LADING\s+HOUSE BILL OF LADING\s*\n(?P<line>[^\n]*)")
+_MM02_VESSEL_BL_RE = re.compile(
+    r"^(?P<vessel>.+\s/\s.+\s/\s\d+)\s+(?P<mbl>[A-Z0-9]+)\s+(?P<bl>[A-Z0-9]+)$")
+_MM02_BL_ONLY_RE = re.compile(r"^[A-Z0-9]+$")
+_MM02_SHIPPER_RE = re.compile(
+    r"(?:ULTIMATE SHIPPER ULTIMATE CONSIGNEE|SHIPPER CONSIGNEE)\s*\n"
+    r"(?P<shipper>.+?O/B IDEA \(MCO\) LTD)")
+_MM02_ITEM_BLOCK_RE = re.compile(
+    r"(?s)DESCRIPTION\s+CMT IN (?:USD|MMK)\s+CHARGES IN (?:USD|MMK)\s*\n(?P<block>.*?)\nTOTAL CHARGES")
+_MM02_ITEM_LINE_RE = re.compile(
+    r"^(?P<desc>.*?)\s+(?P<vat>\d+(?:\.\d+)?%=[\d.]+|Zero Rated)\s+(?P<amt>[\d,]+\.\d{2})$")
+
+
+def _mm02_route(text: str):
+    """ORIGIN/ETD/DESTINATION/ETA 這一列，回傳 (啟運港, ETD原文, 目的港, ETA原文)；
+    目的港整欄空白時 (MMK 常見) 只有ETD/ETA兩個日期，目的港回傳None。"""
+    m = _MM02_ROUTE_FULL_RE.search(text)
+    if m:
+        return m.group("pol").strip(), m.group("etd"), m.group("pod").strip(), m.group("eta")
+    m = _MM02_ROUTE_PARTIAL_RE.search(text)
+    if m:
+        return m.group("pol").strip(), m.group("etd"), None, m.group("eta")
+    return None, None, None, None
+
+
+def _mm02_shipping(text: str):
+    """VESSEL / VOYAGE / IMO(LLOYDS) + OCEAN BILL OF LADING + HOUSE BILL OF LADING
+    三欄merge成一行；MMK帳單常沒有VESSEL欄，資料行只剩單一個單號，算HOUSE BILL
+    (B/L NO.)，MBL NO.跟Vessel都回傳None。"""
+    m = _MM02_SHIPPING_RE.search(text)
+    if not m:
+        return None, None, None
+    line = m.group("line").strip()
+    full = _MM02_VESSEL_BL_RE.match(line)
+    if full:
+        return full.group("vessel").strip(), full.group("mbl"), full.group("bl")
+    if line and _MM02_BL_ONLY_RE.match(line):
+        return None, None, line
+    return None, None, None
+
+
+def _mm02_containers(text: str) -> Optional[str]:
+    m = _MM02_CONTAINERS_RE.search(text)
+    if not m:
+        return None
+    codes = []
+    for line in m.group("block").splitlines():
+        line = line.strip()
+        cm = re.match(r"^([A-Z0-9]+)\s*-\s*\S+", line)
+        if cm:
+            codes.append(cm.group(1))
+    return ", ".join(codes) if codes else None
+
+
+def _mm02_vat(raw: str) -> float:
+    if raw.strip().upper() == "ZERO RATED":
+        return 0.0
+    m = re.search(r"=([\d.]+)$", raw)
+    return _mm02_num(m.group(1)) or 0.0 if m else 0.0
+
+
+def _mm02_items(text: str) -> List[Dict]:
+    """CHARGES表格逐行比對；描述換行時 (例如 MMK單品項帳單常見) 接回前一筆
+    description，不是另開一筆。"""
+    block_m = _MM02_ITEM_BLOCK_RE.search(text)
+    if not block_m:
+        return []
+    items: List[Dict] = []
+    for line in block_m.group("block").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        m = _MM02_ITEM_LINE_RE.match(line)
+        if m:
+            items.append({
+                "description": m.group("desc").strip(),
+                "amount": _mm02_num(m.group("amt")),
+                "vat": _mm02_vat(m.group("vat")),
+            })
+        elif items:
+            items[-1]["description"] = f"{items[-1]['description']} {line}".strip()
+    return items
+
+
+def _mm02_total(text: str) -> Optional[float]:
+    m = re.search(r"SUBTOTAL\s+([\d,]+\.\d{2})", text)
+    return _mm02_num(m.group(1)) if m else None
+
+
+def _mm02_grand_total(text: str) -> Optional[float]:
+    m = re.search(r"TOTAL\s+(?:USD|MMK)\s+([\d,]+\.\d{2})", text)
+    return _mm02_num(m.group(1)) if m else None
+
+
+def parse_mm02(text: str) -> Dict:
+    inv_no_m = _MM02_INVOICE_NO_RE.search(text)
+    date_m = _MM02_DATE_LINE_RE.search(text)
+    order_m = _MM02_ORDER_RE.search(text)
+    pol, etd_raw, pod, eta_raw = _mm02_route(text)
+    onboard_m = _MM02_ONBOARD_RE.search(text)
+    vessel, mbl_no, bl_no = _mm02_shipping(text)
+    vol_m = _MM02_VOLUME_RE.search(text)
+    containers = _mm02_containers(text)
+    shipper_m = _MM02_SHIPPER_RE.search(text)
+
+    order_no = order_m.group("order").strip() if order_m else ""
+
+    onboard_date = (_format_date_en_from_month_name(
+        onboard_m.group("day"), onboard_m.group("mon"), onboard_m.group("year"))
+        if onboard_m else (_dsv_parse_date(etd_raw) if etd_raw else None))
+
+    header = {
+        "invoice_no": inv_no_m.group(1) if inv_no_m else None,
+        "invoice_date": _dsv_parse_date(date_m.group("date")) if date_m else None,
+        "supplier": _MM02_SUPPLIER,
+        "consignee": date_m.group("consignee").strip() if date_m else None,
+        "order_no": order_no or "N/A",
+        "arrive_date": _dsv_parse_date(eta_raw) if eta_raw else None,
+        "onboard_date": onboard_date,
+        "bl_no": bl_no,
+        "mbl_no": mbl_no or "N/A",
+        "port_of_loading": pol,
+        "port_of_discharge": pod or "N/A",
+        "volume": f"{vol_m.group('vol')} M3" if vol_m else "N/A",
+        "vessel": vessel or "N/A",
+        "container_no": containers or "N/A",
+        "shipper": shipper_m.group("shipper").strip() if shipper_m else None,
+    }
+    items = _mm02_items(text) or [{}]
+    return {"header": {}, "items": [{**header, **it} for it in items]}
+
+
+register_supplier(
+    "MM02_USD", _MM02_SUPPLIER,
+    detect_mm02_usd, parse_mm02,
+    extract_total=_mm02_total,
+    extract_grand_total=_mm02_grand_total,
+    invoice_page=_mm02_invoice_page,
+)
+register_supplier(
+    "MM02_MMK", _MM02_SUPPLIER,
+    detect_mm02_mmk, parse_mm02,
+    extract_total=_mm02_total,
+    extract_grand_total=_mm02_grand_total,
+    invoice_page=_mm02_invoice_page,
 )
