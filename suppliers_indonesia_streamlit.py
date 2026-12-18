@@ -1108,6 +1108,13 @@ def detect_maersk(text: str) -> bool:
     # 越南 MAERSK (VN07，越南文電子發票) 另有規則
     if "MAERSK LOGISTICS & SERVICES VI" in upper or "HÓA ĐƠN GIÁ TRỊ GIA TĂNG" in upper:
         return False
+    # 緬甸 MAERSK (MM03，Maersk Logistics & Services Myanmar Ltd) 另有規則；
+    # 版面跟印尼版幾乎一樣 (Customer No/Credit Party 字樣也都有)，不排除的話
+    # 會被這裡誤判 (2026-12-18 新增 MM03)。部分 MM03 帳單用預設 pdfplumber
+    # 設定擷取時字間空白寬度是 0，"SERVICES MYANMAR" 會被併成
+    # "SERVICESMYANMAR" 沒有空白，用 \s* 容許零個或多個空白才抓得到。
+    if re.search(r"SERVICES\s*MYANMAR", upper):
+        return False
     # DSV 帳單 (頁首 "INVOICE ID610184985 ORIGINAL"、費用表 "CHARGES IN IDR") 內文可能提到
     # MAERSK LOGISTICS，不是 MAERSK 的帳單 (2026-10-30 DSV "INVOICE - ID610184985 …")
     if "CHARGES IN IDR" in upper and re.search(r"^INVOICE\s+ID\d+\s+(?:ORIGINAL|COPY)\b", upper, re.MULTILINE):

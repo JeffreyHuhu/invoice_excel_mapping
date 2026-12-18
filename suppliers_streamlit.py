@@ -110,6 +110,9 @@ SUPPLIER_NUMBERS = {
     # MM02_MMK (2026-12-18 建立)；廠商代號待使用者補 (暫留空字串)
     "MM02_USD": ("MM02", "", "DSV Air & Sea (Myanmar) Limited"),
     "MM02_MMK": ("MM02", "", "DSV Air & Sea (Myanmar) Limited"),
+    # 緬甸第 3 家供應商：Maersk Logistics & Services Myanmar Ltd 的
+    # "INVOICE / TAX INVOICE" (2026-12-18 建立)；廠商代號待使用者補 (暫留空字串)
+    "MM03": ("MM03", "", "Maersk Logistics & Services Myanmar Ltd"),
 }
 
 for _key, (_number, _vendor_code, _name) in SUPPLIER_NUMBERS.items():

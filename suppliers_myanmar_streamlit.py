@@ -464,3 +464,167 @@ register_supplier(
     extract_grand_total=_mm02_grand_total,
     invoice_page=_mm02_invoice_page,
 )
+
+
+# ===========================================================================
+# 供應商 MM03：Maersk Logistics & Services Myanmar Ltd 的
+# "INVOICE / TAX INVOICE"，USD 計價 (2026-12-18 建立)
+# ===========================================================================
+#
+# 版面：可編輯 PDF (有文字層)，每份PDF 2 頁：第1頁費用明細 + Total Amount
+# Due 小表格；第2頁 Container 表 + 重複的 Total Amount Due (不重複計算，
+# _search()/re.search() 預設取第一個符合，天然只取第1頁那次)。
+#
+# 抬頭跟印尼 ID02 MAERSK (suppliers_indonesia_streamlit.py) 版面相近 (都有
+# Customer No/Credit Party 字樣)，detect_maersk() 已加排除 "SERVICES
+# MYANMAR" 字樣，不要再改那支函式的其他判斷式。
+#
+# 字型問題：部分帳單 (實測 2024 年款) 用預設 pdfplumber 設定擷取時，部分
+# 欄位的空白字元寬度是 0，會被併成一長串沒有空白的文字 (例如
+# "POL:YANGON PlaceofReceipt:YANGON")；換成較小的 x_tolerance (<=1) 就能
+#正確斷字，核心引擎的 find_best_extraction() 本來就會自動嘗試不同
+# x_tolerance 並記錄到 learned_configs.json，不用在這支函式內處理，
+# regex 比對時仍用 \s+ 容許多個空白。
+#
+# SUPPLIER：頁面重複出現的 "Maersk Logistics & Services Myanmar Ltd" 字樣，
+# 照抄第一次出現的寫法 (使用者確認：有的帳單末尾多一個句點 "Ltd."，有的
+# 沒有，照帳單原文，不要統一加或拿掉句點)。
+#
+# B/L NO.：HBL 優先，沒有 HBL 才用 FCR；兩者都是"獨立一行、標籤後面直接
+# 接號碼、沒有冒號"的格式 (例如 "HBL RGN0637394")。某些帳單在 Total Amount
+# Due 表格「之前」還有一個帶冒號的 "FCR: xxxxxx" (使用者確認不是 B/L 用的
+# 號碼，是另一個內部參考號)，用「沒有冒號」這個特徵就能跟它分開，不要
+# 誤認。
+#
+# VAT：每個品項自帶 VAT (下一行 "Myanmar-5% Commercial TAX 金額")，放同一
+# 列 (CLAUDE.md VAT 分類第 1 種)。查核：費用加總 = Net value
+# (extract_total)；費用加總 + VAT 加總 = Amount Due (extract_grand_total)。
+#
+# 不填 (照修改說明)：Due Date、Payment terms、Credit Party、Customer No、
+# Sold to 地址、Place of Receipt/Delivery、CNEE (會被截斷)、Qty/UoM/Curr/
+# Unit Price/ROE、Total Packages/Weight/Units、銀行資料。
+
+_MM03_SUPPLIER_RE = re.compile(r"Maersk\s+Logistics\s+&\s+Services\s+Myanmar\s+Ltd\.?")
+_MM03_HEADER_LINE_RE = re.compile(
+    r"(?m)^(?P<consignee>.+?)\s+Invoice\s*Date\s*:\s*"
+    r"(?P<day>\d{1,2})\.(?P<mon>[A-Za-z]{3,})\.(?P<year>\d{4})\s*$")
+_MM03_DOC_NO_RE = re.compile(r"Document\s*No\.\s*:\s*(\S+)")
+_MM03_ORDER_RE = re.compile(r"Your\s+reference\s*:\s*(\S+)")
+_MM03_POL_RE = re.compile(r"POL\s*:\s*(.+?)\s+Place\s+of\s+Receipt")
+_MM03_POD_RE = re.compile(r"POD\s*:\s*(.+?)\s+Place\s+of\s+Delivery")
+_MM03_VESSEL_RE = re.compile(r"(?m)Vessel/Voyage\s*:\s*(.+?)\s*$")
+_MM03_SHPR_RE = re.compile(r"(?m)SHPR\s*:\s*(.+?)\s*$")
+_MM03_ETD_RE = re.compile(r"ETD\s*:\s*(\d{1,2})-([A-Za-z]{3})-(\d{4})")
+_MM03_ETA_RE = re.compile(r"ETA\s*:\s*(\d{1,2})-([A-Za-z]{3})-(\d{4})")
+_MM03_VOLUME_RE = re.compile(r"Volume\s*:\s*([\d.]+)\s*m3", re.IGNORECASE)
+# 標準貨櫃編號格式 (ISO 6346)：4 個大寫字母 + 7 位數字，整份帳單只有
+# Container ID 欄位會長這樣，其他號碼 (發票號碼、Your reference 等) 都是
+# 純數字或字母數字混雜但湊不滿 4 個連續大寫字母，不會誤觸。
+_MM03_CONTAINER_RE = re.compile(r"\b([A-Z]{4}\d{7})\b")
+_MM03_BL_HBL_RE = re.compile(r"(?m)^HBL\s+(\S+)\s*$")
+_MM03_BL_FCR_RE = re.compile(r"(?m)^FCR\s+(\S+)\s*$")
+_MM03_TOTAL_RE = re.compile(r"Net\s+value\s+([\d.,]+)")
+_MM03_GRAND_TOTAL_RE = re.compile(r"Amount\s+Due\s+([\d.,]+)")
+# 品項列："1 CFS Receiving Charge 1.956 M3 USD 33.50 1.00000 65.53"；UOM 可能
+# 帶數字 (M3)，不能限定只有字母。
+_MM03_ITEM_RE = re.compile(
+    r"^\d+\s+(?P<desc>.+?)\s+[\d.,]+\s+[A-Za-z0-9]+\s+USD\s+[\d.,]+\s+[\d.,]+\s+"
+    r"(?P<amt>[\d.,]+)$")
+# 品項自己的 VAT，獨立下一行，只有一個金額 (跟 Total Amount Due 小表格裡
+# "Myanmar-5% Commercial TAX 5.00 % 小計 稅額" 那一行不同，那行標籤後面接
+# 的是稅率%，不是單一金額，不會被這個 regex 誤抓)。
+_MM03_ITEM_VAT_RE = re.compile(r"^Myanmar-5%\s+Commercial\s+TAX\s+([\d.,]+)$")
+
+
+def detect_mm03(text: str) -> bool:
+    """部分帳單用預設 pdfplumber 設定擷取時，字間空白寬度是 0，"SERVICES
+    MYANMAR" 會被併成 "SERVICESMYANMAR" 沒有空白，用 \\s* 容許零個或多個
+    空白才抓得到 (同一個問題也出現在 suppliers_indonesia_streamlit.py 的
+    detect_maersk() 排除判斷式，兩邊要一起改)。"""
+    upper = text.upper()
+    return "INVOICE / TAX INVOICE" in upper and bool(re.search(r"SERVICES\s*MYANMAR", upper))
+
+
+def _mm03_num(value: Optional[str]):
+    if not value:
+        return None
+    try:
+        return float(value.replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _mm03_items(text: str) -> List[Dict]:
+    lines = text.splitlines()
+    items: List[Dict] = []
+    for i, line in enumerate(lines):
+        m = _MM03_ITEM_RE.match(line.strip())
+        if not m:
+            continue
+        vat = None
+        if i + 1 < len(lines):
+            vat_m = _MM03_ITEM_VAT_RE.match(lines[i + 1].strip())
+            if vat_m:
+                vat = _mm03_num(vat_m.group(1))
+        items.append({
+            "description": m.group("desc").strip(),
+            "amount": _mm03_num(m.group("amt")),
+            "vat": vat,
+        })
+    return items
+
+
+def _mm03_total(text: str) -> Optional[float]:
+    m = _MM03_TOTAL_RE.search(text)
+    return _mm03_num(m.group(1)) if m else None
+
+
+def _mm03_grand_total(text: str) -> Optional[float]:
+    m = _MM03_GRAND_TOTAL_RE.search(text)
+    return _mm03_num(m.group(1)) if m else None
+
+
+def parse_mm03(text: str) -> Dict:
+    header_m = _MM03_HEADER_LINE_RE.search(text)
+    doc_no_m = _MM03_DOC_NO_RE.search(text)
+    order_m = _MM03_ORDER_RE.search(text)
+    pol_m = _MM03_POL_RE.search(text)
+    pod_m = _MM03_POD_RE.search(text)
+    vessel_m = _MM03_VESSEL_RE.search(text)
+    shpr_m = _MM03_SHPR_RE.search(text)
+    etd_m = _MM03_ETD_RE.search(text)
+    eta_m = _MM03_ETA_RE.search(text)
+    vol_m = _MM03_VOLUME_RE.search(text)
+    supplier_m = _MM03_SUPPLIER_RE.search(text)
+    containers = _MM03_CONTAINER_RE.findall(text)
+    bl_m = _MM03_BL_HBL_RE.search(text) or _MM03_BL_FCR_RE.search(text)
+
+    header = {
+        "invoice_no": doc_no_m.group(1) if doc_no_m else None,
+        "invoice_date": (_format_date_en_from_month_name(
+            header_m.group("day"), header_m.group("mon"), header_m.group("year"))
+            if header_m else None),
+        "supplier": supplier_m.group(0).strip() if supplier_m else None,
+        "consignee": header_m.group("consignee").strip() if header_m else None,
+        "order_no": order_m.group(1) if order_m else None,
+        "arrive_date": (_format_date_en_from_month_name(*eta_m.groups()) if eta_m else None),
+        "onboard_date": (_format_date_en_from_month_name(*etd_m.groups()) if etd_m else None),
+        "bl_no": bl_m.group(1) if bl_m else None,
+        "mbl_no": "N/A",
+        "port_of_loading": pol_m.group(1).strip() if pol_m else None,
+        "port_of_discharge": pod_m.group(1).strip() if pod_m else None,
+        "volume": f"{vol_m.group(1)} M3" if vol_m else "N/A",
+        "vessel": vessel_m.group(1).strip() if vessel_m else None,
+        "container_no": ", ".join(containers) if containers else None,
+        "shipper": shpr_m.group(1).strip() if shpr_m else None,
+    }
+    items = _mm03_items(text) or [{}]
+    return {"header": {}, "items": [{**header, **it} for it in items]}
+
+
+register_supplier(
+    "MM03", "Maersk Logistics & Services Myanmar Ltd",
+    detect_mm03, parse_mm03,
+    extract_total=_mm03_total,
+    extract_grand_total=_mm03_grand_total,
+)
