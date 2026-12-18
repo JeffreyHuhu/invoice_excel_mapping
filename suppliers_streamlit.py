@@ -113,6 +113,9 @@ SUPPLIER_NUMBERS = {
     # 緬甸第 3 家供應商：Maersk Logistics & Services Myanmar Ltd 的
     # "INVOICE / TAX INVOICE" (2026-12-18 建立)；廠商代號待使用者補 (暫留空字串)
     "MM03": ("MM03", "", "Maersk Logistics & Services Myanmar Ltd"),
+    # 緬甸第 4 家供應商：Kuehne + Nagel Limited Myanmar 的 "SALES INVOICE"
+    # (2026-12-18 建立)；廠商代號待使用者補 (暫留空字串)
+    "MM04": ("MM04", "", "Kuehne + Nagel Limited Myanmar"),
 }
 
 for _key, (_number, _vendor_code, _name) in SUPPLIER_NUMBERS.items():

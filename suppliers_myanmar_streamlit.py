@@ -628,3 +628,198 @@ register_supplier(
     extract_total=_mm03_total,
     extract_grand_total=_mm03_grand_total,
 )
+
+
+# ===========================================================================
+# 供應商 MM04：Kuehne + Nagel Limited Myanmar (KN) 的 "SALES INVOICE"，
+# MMK 計價 (2026-12-18 建立)
+# ===========================================================================
+#
+# 版面：可編輯 PDF (有文字層，1 頁)。帳單上沒有印公司全名「Kuehne + Nagel
+# Limited Myanmar」，detect_mm04() 用多個特徵組合判斷 (KN 專用欄位至少符合
+# 2 項、緬甸分公司特徵至少符合 2 項，見使用者修改說明)；SUPPLIER 固定填
+# _MM04_SUPPLIER (使用者指定)。detect_fn 只吃頁面文字、沒有檔名，所以修改
+# 說明裡「檔名含 XXX」那兩項特徵這裡用不到，但不影響兩組都能湊到 2 項。
+#
+# ⚠️ suppliers_indonesia_streamlit.py 的 detect_kuehne_nagel() (供應商代號
+# "KN") 只憑文字裡同時出現 "KUEHNE" 和 "NAGEL" 就判定，而 MM04 帳單裡
+# IMPORT OFFICE/NOTIFY 欄位本來就印著 "KUEHNE + NAGEL S. A." 字樣，兩個字都
+# 會命中；suppliers_indonesia_streamlit.py 先於本檔案註冊，所以已經在
+# detect_kuehne_nagel() 加了緬甸 (RGN 發票號 + MMK 幣別) 排除，不要拿掉。
+#
+# 浮水印：頁面中間直排 "ORIGINAL" 字母 (L/A/N/I/G/I/R/O) 穿插在各行之間，
+# 甚至插在費用列中間 (例如 "FCR FEE N 57.97 USD..."、"CFS CHARGE (EXPORT)
+# I 576.64 USD...")。_MM04_ITEM_RE 容許費用金額前面多一個大寫字母；單獨
+# 一個字母的行本身不符合任何擷取 regex 的結構，不用額外濾掉。
+#
+# CONSIGNEE／SHIPPER：都等於 "INVOICE TO" 第 1 行 (本案例的緬甸出口工廠，
+# 同時是帳單的 Bill-to 對象，也是貨物的 Shipper；3 份樣本皆一致，使用者
+# 修改說明也指定 CONSIGNEE 用這個欄位，不是 PDF 上另一個標示「CONSIGNEE」
+# 的欄位——那個是買方 ADIDAS 子公司，修改說明明確說不填)。PDF 左右並排的
+# "CONSIGNEE SHIPPER" 欄位會被 pdfplumber 併成一行 (例如 "ADIDAS ARGENTINA
+# S.A. MYANMAR POU CHEN CO.,LTD")，右欄 (SHIPPER) 的值在 3 份樣本裡都剛好
+# 跟 "INVOICE TO" 的值完全相同，不用另外切欄位。
+#
+# Volume：沿用同檔案 MM02/MM03 的寫法，直接輸出 "數字 M3" (不走
+# suppliers_common_streamlit._fmt_volume()，那支函式是給 LCL 用的 "CBM"
+# 單位，跟這裡帳單上印的 "VOL" 單位 M3 不同)；數字照 _mm01_trim 的方式去掉
+# 多餘的小數尾數 0 ("16.570" -> "16.57"、"19.344" 不變)。
+#
+# VAT：整張帳單只有一列稅金 (CLAUDE.md VAT 分類第 2 種)：建一個獨立品項
+# "VAT 5%"，amount=None，vat=SUBTOTAL 的 VAT AMOUNTS (緬甸商業稅固定 5%，
+# 照修改說明寫死這個 Description，不要跟著 INVOICE VAT TOTAL 的稅率%動態
+# 產生，寫法跟同檔案 MM03 的固定稅率 Description 一致)。查核：費用 MMK
+# 加總 = SUBTOTAL NET AMOUNTS (extract_total)；NET + VAT = INVOICE TOTAL
+# (extract_grand_total)。
+#
+# 不填 (照修改說明)：費用列下方的計算說明、USD 原幣、KN ACCOUNTING NO.、
+# ACCOUNT NO.、DUE DATE、NOTIFY、IMPORT OFFICE、FEEDER、MOVEMENT TYPE、
+# TERMS OF TRADE、WGHT、CO2 說明、經辦人。Order No. 在 DESCRIPTION OF
+# GOODS 裡找不到 PO/P.O./ORDER NO. 字樣時填 N/A (目前樣本都是
+# "AS PER ATTACHED" -> N/A)。MBL NO.、Container no. 固定 N/A (修改說明指定)。
+
+_MM04_SUPPLIER = "Kuehne + Nagel Limited Myanmar"
+
+_MM04_INV_RE = re.compile(
+    r"INVOICE NO\.\s*/\s*DATE\s+(?P<no>\S+)\s+(?P<d>\d{1,2})\.(?P<m>\d{1,2})\.(?P<y>\d{4})")
+_MM04_CONSIGNEE_RE = re.compile(r"(?m)^INVOICE TO\s*\n\s*(?P<name>.+?)\s*$")
+_MM04_BL_RE = re.compile(r"KN TRACKING NO\.\s*(?P<no>[\d ]+)")
+_MM04_VESSEL_RE = re.compile(
+    r"(?m)VESSEL NAME\s+VOYAGE\s*\n\s*:\s*(?P<vessel>.+?)\s*:\s*(?P<voy>\S+)\s*$")
+_MM04_POL_RE = re.compile(
+    r"(?m)P\.\s*OF LOADING\s+ETD/ATD\s*\n\s*:\s*(?P<pol>.+?)\s*:\s*"
+    r"(?P<d>\d{1,2})\.(?P<m>\d{1,2})\.(?P<y>\d{4})\s*$")
+_MM04_POD_RE = re.compile(
+    r"(?m)P\.\s*OF DISCHARGE\s+ETA/ATA\s*\n\s*:\s*(?P<pod>.+?)\s*:\s*"
+    r"(?P<d>\d{1,2})\.(?P<m>\d{1,2})\.(?P<y>\d{4})\s*$")
+_MM04_CARGO_RE = re.compile(
+    r"DESCRIPTION OF GOODS\s+WGHT\s+VOL\s*\n\s*\d+\s+\S+\s+(?P<desc>.+?)\s+"
+    r"(?P<wght>[\d,.]+)\s+(?P<vol>[\d,.]+)\s*\n")
+_MM04_ORDER_RE = re.compile(r"(?:P\.?\s*O\.?|ORDER\s*NO\.?)\s*[:#]?\s*(\S+)", re.IGNORECASE)
+# 費用列："FCR FEE N 57.97 USD 194,553.12 1"：描述、(可能插入的浮水印字母)、
+# 美金原幣、USD、MMK金額、稅別代碼 (0=0%／1=5%)。浮水印字母在美金數字前後
+# 都可能出現 (兩個 (?:[A-Z]\s+)? 分別容許)，描述本身不包含它 (靠 \s+ 分隔、
+# 配合非貪婪比對自然切開)。
+_MM04_ITEM_RE = re.compile(
+    r"^(?P<desc>[A-Z][A-Za-z0-9() ./-]*?)\s+(?:[A-Z]\s+)?[\d.,]+\s*(?:[A-Z]\s+)?USD\s+"
+    r"(?P<amt>[\d,]+\.\d{2})\s+(?P<tax>[01])\s*$", re.MULTILINE)
+_MM04_SUBTOTAL_RE = re.compile(r"SUBTOTAL\s+MMK\s+(?P<net>[\d,]+\.\d{2})\s+(?P<vat>[\d,]+\.\d{2})")
+_MM04_GRAND_TOTAL_RE = re.compile(r"INVOICE TOTAL\s+MMK\s+(?P<total>[\d,]+\.\d{2})")
+
+
+def detect_mm04(text: str) -> bool:
+    upper = text.upper()
+    kn_hits = 0
+    if "KN TRACKING NO." in upper:
+        kn_hits += 1
+    if "KN ACCOUNTING NO." in upper:
+        kn_hits += 1
+    if "SALES INVOICE" in upper and "KMSTEML" in upper:
+        kn_hits += 1
+    if "@KUEHNE-NAGEL.COM" in upper:
+        kn_hits += 1
+    if kn_hits < 2:
+        return False
+
+    mm_hits = 0
+    if re.search(r"\bRGN\d+\b", upper):
+        mm_hits += 1
+    if re.search(r"CHARGE\s+MMK", upper) or "INVOICE TOTAL MMK" in upper:
+        mm_hits += 1
+    if "5.00%" in upper and "EXCHANGE RATE" in upper:
+        mm_hits += 1
+    if "YANGON, MYANMAR" in upper:
+        mm_hits += 1
+    return mm_hits >= 2
+
+
+def _mm04_num(value: Optional[str]):
+    if not value:
+        return None
+    try:
+        return float(value.replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _mm04_trim(value: Optional[str]) -> Optional[str]:
+    """VOL 數字去掉多餘的小數尾數 0 ('16.570' -> '16.57'、'19.344' 不變)。"""
+    num = _mm04_num(value)
+    return f"{num:g}" if num is not None else None
+
+
+def _mm04_order_no(desc: Optional[str]) -> str:
+    m = _MM04_ORDER_RE.search(desc) if desc else None
+    return m.group(1) if m else "N/A"
+
+
+def _mm04_items(text: str) -> List[Dict]:
+    items: List[Dict] = []
+    for m in _MM04_ITEM_RE.finditer(text):
+        items.append({
+            "description": m.group("desc").strip(),
+            "amount": _mm04_num(m.group("amt")),
+            "vat": None,
+        })
+    subtotal_m = _MM04_SUBTOTAL_RE.search(text)
+    if subtotal_m:
+        items.append({
+            "description": "VAT 5%",
+            "amount": None,
+            "vat": _mm04_num(subtotal_m.group("vat")),
+        })
+    return items
+
+
+def _mm04_total(text: str) -> Optional[float]:
+    m = _MM04_SUBTOTAL_RE.search(text)
+    return _mm04_num(m.group("net")) if m else None
+
+
+def _mm04_grand_total(text: str) -> Optional[float]:
+    m = _MM04_GRAND_TOTAL_RE.search(text)
+    return _mm04_num(m.group("total")) if m else None
+
+
+def parse_mm04(text: str) -> Dict:
+    inv_m = _MM04_INV_RE.search(text)
+    consignee_m = _MM04_CONSIGNEE_RE.search(text)
+    bl_m = _MM04_BL_RE.search(text)
+    vessel_m = _MM04_VESSEL_RE.search(text)
+    pol_m = _MM04_POL_RE.search(text)
+    pod_m = _MM04_POD_RE.search(text)
+    cargo_m = _MM04_CARGO_RE.search(text)
+
+    consignee = consignee_m.group("name").strip() if consignee_m else None
+
+    header = {
+        "invoice_no": inv_m.group("no") if inv_m else None,
+        "invoice_date": (_format_date_en(inv_m.group("d"), inv_m.group("m"), inv_m.group("y"))
+                         if inv_m else None),
+        "supplier": _MM04_SUPPLIER,
+        "consignee": consignee,
+        "order_no": _mm04_order_no(cargo_m.group("desc") if cargo_m else None),
+        "arrive_date": (_format_date_en(pod_m.group("d"), pod_m.group("m"), pod_m.group("y"))
+                         if pod_m else None),
+        "onboard_date": (_format_date_en(pol_m.group("d"), pol_m.group("m"), pol_m.group("y"))
+                          if pol_m else None),
+        "bl_no": re.sub(r"\s+", "", bl_m.group("no").strip()) if bl_m else None,
+        "mbl_no": "N/A",
+        "port_of_loading": pol_m.group("pol").strip() if pol_m else None,
+        "port_of_discharge": pod_m.group("pod").strip() if pod_m else None,
+        "volume": f"{_mm04_trim(cargo_m.group('vol'))} M3" if cargo_m else "N/A",
+        "vessel": (f"{vessel_m.group('vessel').strip()} / {vessel_m.group('voy')}"
+                   if vessel_m else None),
+        "container_no": "N/A",
+        "shipper": consignee,
+    }
+    items = _mm04_items(text) or [{}]
+    return {"header": {}, "items": [{**header, **it} for it in items]}
+
+
+register_supplier(
+    "MM04", _MM04_SUPPLIER,
+    detect_mm04, parse_mm04,
+    extract_total=_mm04_total,
+    extract_grand_total=_mm04_grand_total,
+)

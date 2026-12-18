@@ -238,6 +238,13 @@ def detect_kuehne_nagel(text: str) -> bool:
     # 越南 KN (VN10，越南文電子發票/附件清單) 另有規則 KN_VN
     if "KUEHNE + NAGEL" in upper and ("HÓA ĐƠN" in upper or "HOÁ ĐƠN" in upper or "VIỆT NAM" in upper):
         return False
+    # 緬甸 KN (MM04，INVOICE NO. 開頭 RGN、幣別 MMK) 另有規則 MM04，在
+    # suppliers_myanmar_streamlit.py；MM04 帳單的 IMPORT OFFICE/NOTIFY 欄位
+    # 本來就印著 "KUEHNE + NAGEL S. A." 字樣，"KUEHNE"/"NAGEL" 兩個字都會
+    # 命中這裡，所以要先排除，不要讓這支先註冊的通用 KN 規則吃到緬甸帳單
+    # (這支規則沒有處理 MM04 版面插在費用列中間的浮水印字母) (2026-12-18)。
+    if re.search(r"\bRGN\d+\b", upper) and "MMK" in upper:
+        return False
     # DSV 印尼帳單的附件 (例如 "Nama : KUEHNE NAGEL INDONESIA") 會印 KUEHNE NAGEL，
     # 但 KN 先註冊，所以這裡要先排除 DSV 帳單 (使用者 2026-11-02 回報)
     if detect_dsv(text):
@@ -9178,6 +9185,229 @@ register_supplier(
     "FEDEX", "PT. FedEx Express International", detect_fedex, parse_fedex,
     extract_total=_fedex_extract_total,
     extract_grand_total=_fedex_extract_grand_total,
+)
+
+
+# ============================================================
+# SINAR JAYA MAKMUR ABADI (印尼區TOP20.xlsx 第 19 名) — Excel 帳單
+# ============================================================
+# 2026-12-17 新增。帳單是舊版 .xls (BIFF)，一個檔案裡常常同時放好幾張
+# 工作表：這次真正要請款的發票 + 供應商自己留下的舊版工作副本。
+#
+# ⚠️ 跟其他 Excel 供應商不同：這家供應商「所有」分頁都是顯示中 (包含
+# 2008 年留下的舊版工作副本 SJMA-III-*)，不能用隱藏/顯示來分辨哪個是
+# 這次的帳單。改用內容判斷：真正的發票分頁，發票號碼一定帶供應商自己
+# 的代號 "SJM" (例如 "290A / SJM-GSI / VII / 25")；舊版工作副本用完全
+# 不同的編號 ("001/III/08")，不含 "SJM"，據此排除。
+#
+# 觀察到的 3 種版面 (哪種都可能同時出現在同一個檔案裡)：
+# 1. 「簡單收據」(Sheet1，或 TRUCKING 分頁)：只有一組發票號碼
+#    (可能拆成 A/B/C 幾張子發票)，NO/DESCRIPTION/AMOUNT 三欄，沒有稅金，
+#    明細加總 = 帳單印的合計。
+# 2. "Invoice"/"receipt" 分頁 (JOB DESCRIPTION / CHARGES DESCRIPTION)：
+#    TRUCKING、BY. OVERNIGHT 這類費用後面常接 2~3 列「同一個費用的不同
+#    數量級距」(只有一列數量=1 才是真正金額，其餘級距是 0，直接加總即
+#    可)；有一列 PPN 稅金，明細加總 + PPN = TOTAL INVOICE / TOTAL。
+# 3. "CUSTOM + OFC INV" 分頁：編號分組 + "-" 開頭的子項目各自列金額，
+#    沒有稅金，明細加總 = 帳單印的合計。
+#
+# ⚠️ 重複 PPN 列：少數帳單同一分頁印了兩列 PPN (可能數值相同，也可能
+# 不同)，但手算驗證過只有「第一列」PPN 才是真正算進 TOTAL 的稅額，
+# 第二列是殘留的舊版公式值 (2025-12 抽樣 "108- I -( E-DES-108 )" 跟
+# "206 - VII -( E-JUL-008 )" 兩份樣本都證實這點)。這裡固定只取同一分頁
+# 第一次出現的 PPN，之後的 PPN 列一律忽略，不要改成「全部加總」。
+#
+# ⚠️ 收件人沒有萬用預設值：同一個檔案裡可能同時有兩個不同客戶的發票
+# (例如 098-GLOSTAR.xls 的 "CUSTOM + OFC INV" 分頁是開給 PT. XINCHEN
+# RESEARCH INDONESIA，"TRUCKING" 分頁才是開給 PT. GLOSTAR INDONESIA)，
+# 不能假設整批檔案都算 Glostar。抓不到收件人就留 None，不要用資料夾裡
+# 最常見的客戶名稱頂替。
+#
+# ⚠️ "Kwitansi" 分頁不是帳單，是已經開立的子發票 (例如 290A/290B) 的
+# 收款確認單，金額會跟 Invoice/receipt 分頁重複，不能另外當成一張發票
+# 擷取——好在它的版面沒有 "DESCRIPTION" 表頭，下面 _sinar_jaya_sheet()
+# 找不到表頭就會直接跳過，不用額外特別判斷分頁名稱。
+#
+# ⚠️ 2026 年度資料夾不是 Excel、改成 PDF (檔名 "001-GLOSTAR.pdf" 這類)，
+# 版面結構雖然相同，但抽樣發現部分檔案的文字層有系統性的 "I" 字元重複
+# 亂碼 (例如 "INDONESIA" 讀成 "IINDONESIIA"、"DESCRIPTION" 讀成
+# "DESCRIIPTIION")，不同檔案出現機率不一致，無法穩定分辨哪些需要還原、
+# 又不能直接把所有 "II" 都改回 "I" (會誤改羅馬數字月份 VII/VIII/XII 裡
+# 真正的連續 I)。這次先不處理 2026 年度 PDF，只做 2025 年度 Excel 帳單；
+# 2026 年度檔案會落在「未知供應商」，不影響其他已辨識的發票。
+def detect_sinar_jaya(text: str) -> bool:
+    return "SINAR JAYA MAKMUR ABADI" in text.upper()
+
+
+_SINAR_JAYA_SJM_RE = re.compile(r"SJM[-\s]?[A-Z]+", re.IGNORECASE)
+_SINAR_JAYA_INV_RE = re.compile(
+    r"[0-9]+\s?[A-Z]?\s*/\s*SJM[-\s]?[A-Z]+\s*/\s*[IVXL]+\s*/\s*'?\d{2,4}", re.IGNORECASE)
+_SINAR_JAYA_DATE_RE = re.compile(r"^(\d{1,2})\s+([A-Za-z]+)\.?,?\s*'?\s*(\d{2,4})$")
+_SINAR_JAYA_ORDER_RE = re.compile(r"^[EI]\s*-\s*[A-Z]{3,6}\s*-\s*[\d,\s]+$", re.IGNORECASE)
+_SINAR_JAYA_VESSEL_LABEL_RE = re.compile(r"VESSEL\s*/\s*FLIGHT|EX\.?\s*VESSEL", re.IGNORECASE)
+_SINAR_JAYA_BL_LABEL_RE = re.compile(r"B\s*/?\s*L\s*NO", re.IGNORECASE)
+_SINAR_JAYA_TOTAL_RE = re.compile(r"^TOTAL\b", re.IGNORECASE)
+_SINAR_JAYA_SAY_RE = re.compile(r"^(SAY\s*:?|IN\s*WORD)$", re.IGNORECASE)
+_SINAR_JAYA_SKIP_LABEL_RE = re.compile(r"^(-+|:+|RP\.?|\d+)$", re.IGNORECASE)
+_SINAR_JAYA_TO_RE = re.compile(r"^TO\s*:?\s*(PT\.?\s+\S.*)$", re.IGNORECASE)
+
+
+def _sinar_jaya_date(text: str) -> Optional[str]:
+    m = _SINAR_JAYA_DATE_RE.match(text.strip())
+    if not m:
+        return None
+    day, month_name, year = m.groups()
+    month = _EN_MONTHS_ABBR.get(month_name[:3].lower())
+    if not month:
+        return None
+    if len(year) == 2:
+        year = "20" + year
+    return _format_date_en(day, month, year)
+
+
+def _sinar_jaya_row_value(row: list, pattern: "re.Pattern") -> Optional[str]:
+    """同一列裡找到 label 後，往右抓下一個有內容、不是單純 ':' 的儲存格當值。"""
+    texts = [_vn_text(c) for c in row]
+    for i, t in enumerate(texts):
+        if pattern.search(t):
+            for t2 in texts[i + 1:]:
+                t2s = t2.strip()
+                if t2s and t2s != ":":
+                    return t2s
+    return None
+
+
+def _sinar_jaya_consignee(rows: List[list]) -> Optional[str]:
+    """表頭區塊 (前 10 列) 找收件公司："TO : PT. ..." 單一儲存格，或是
+    "PT." 跟公司名稱分開兩個儲存格這兩種寫法都要支援。抓不到就回傳
+    None，不要用批次常見客戶名稱頂替 (見上方 098-GLOSTAR.xls 的說明)。"""
+    for r in rows[:10]:
+        texts = [_vn_text(c) for c in r]
+        for i, t in enumerate(texts):
+            ts = t.strip()
+            m = _SINAR_JAYA_TO_RE.match(ts)
+            if m:
+                return re.sub(r"\s+", " ", m.group(1)).strip()
+            if re.fullmatch(r"PT\.?", ts, re.IGNORECASE):
+                for t2 in texts[i + 1:]:
+                    if t2.strip():
+                        return f"PT. {t2.strip()}"
+    return None
+
+
+def _sinar_jaya_sheet(rows: List[list]) -> Optional[Tuple[Dict, Dict]]:
+    all_text = " ".join(_vn_text(c) for r in rows for c in r)
+    if not _SINAR_JAYA_SJM_RE.search(all_text):
+        return None  # 舊版工作副本或空白分頁，不是這次的帳單
+    inv_m = _SINAR_JAYA_INV_RE.search(all_text)
+    if not inv_m:
+        return None
+    invoice_no = re.sub(r"\s+", " ", inv_m.group(0)).strip()
+
+    desc_header_idx = next((i for i, r in enumerate(rows[:20])
+                             if any("DESCRIPTION" in _vn_text(c).upper() for c in r)), None)
+    if desc_header_idx is None:
+        return None  # 例如 "Kwitansi" 收款確認分頁，沒有費用明細表頭
+
+    consignee = _sinar_jaya_consignee(rows)
+    date_text = None
+    order_no = None
+    for r in rows[:10]:
+        for c in r:
+            t = _vn_text(c).strip()
+            if date_text is None:
+                date_text = _sinar_jaya_date(t)
+            if order_no is None and _SINAR_JAYA_ORDER_RE.match(t):
+                order_no = re.sub(r"\s+", " ", t).strip()
+    vessel = next((v for r in rows[:40]
+                   if (v := _sinar_jaya_row_value(r, _SINAR_JAYA_VESSEL_LABEL_RE))), None)
+    if vessel == "-":
+        vessel = None
+    bl_no = next((v for r in rows[:40]
+                  if (v := _sinar_jaya_row_value(r, _SINAR_JAYA_BL_LABEL_RE))), None)
+
+    item_rows = rows[desc_header_idx + 1:]
+    say_idx = next((i for i, r in enumerate(item_rows)
+                     if any(_SINAR_JAYA_SAY_RE.match(_vn_text(c).strip()) for c in r)),
+                    len(item_rows))
+    item_rows = item_rows[:say_idx]
+    amount_col = max((j for r in item_rows for j, c in enumerate(r) if _vn_num(c) is not None),
+                      default=None)
+    if amount_col is None:
+        return None
+
+    items: List[Dict] = []
+    current: Optional[Dict] = None
+    vat = None
+    vat_label = None
+    vat_seen = False
+    grand_total = None
+    for idx, r in enumerate(item_rows):
+        texts = [_vn_text(c) for c in r]
+        label = next((t.strip() for t in texts[:amount_col]
+                      if t.strip() and not _SINAR_JAYA_SKIP_LABEL_RE.match(t.strip())), None)
+        amount = _vn_num(_vn_cell(r, amount_col))
+        if label:
+            if _SINAR_JAYA_TOTAL_RE.match(label):
+                grand_total = amount
+                current = None
+                continue
+            if label.upper().startswith("PPN"):
+                # 同一分頁只取第一次出現的 PPN，之後重複的 PPN 列略過
+                # (驗證過第二列是殘留的舊版公式值，見檔案開頭區塊註解)
+                if not vat_seen:
+                    vat, vat_label = amount, label
+                    vat_seen = True
+                current = None
+                continue
+            current = {"description": re.sub(r"^-+\s*", "", label).strip(),
+                       "amount": amount or 0, "vat": None, "_row": idx}
+            items.append(current)
+        elif current is not None and amount and idx - current["_row"] <= 3:
+            current["amount"] += amount
+            current["_row"] = idx
+    for it in items:
+        it.pop("_row", None)
+        if not it["amount"]:
+            it["amount"] = None
+    items = [it for it in items if it["amount"] is not None]
+    if not items:
+        return None
+    if vat:
+        items.append({"description": vat_label, "amount": None, "vat": vat})
+    if grand_total is None:
+        # 沒有印 "TOTAL" 字樣的版面 (簡單收據/CUSTOM+OFC INV)：帳單合計
+        # 一定是明細表最後一列有金額的那一列
+        for r in reversed(item_rows):
+            v = _vn_num(_vn_cell(r, amount_col))
+            if v is not None:
+                grand_total = v
+                break
+
+    header = {
+        "invoice_no": invoice_no, "supplier": "PT. SINAR JAYA MAKMUR ABADI",
+        "consignee": consignee, "invoice_date": date_text,
+        "order_no": order_no, "vessel": vessel, "bl_no": bl_no,
+    }
+    return ({"header": header, "items": items},
+            {"invoice_no": invoice_no, "total": None, "grand_total": grand_total, "final_total": None})
+
+
+def _sinar_jaya_sheets(book) -> Tuple[List[Dict], List[Dict]]:
+    invoices: List[Dict] = []
+    totals: List[Dict] = []
+    for _, rows in book.sheets:
+        got = _sinar_jaya_sheet(rows)
+        if got:
+            invoices.append(got[0])
+            totals.append(got[1])
+    return invoices, totals
+
+
+register_supplier(
+    "SINAR_JAYA", "PT. SINAR JAYA MAKMUR ABADI", detect_sinar_jaya, None,
+    sheet_parse=lambda book: _sinar_jaya_sheets(book)[0],
+    sheet_totals=lambda book: _sinar_jaya_sheets(book)[1],
 )
 
 
