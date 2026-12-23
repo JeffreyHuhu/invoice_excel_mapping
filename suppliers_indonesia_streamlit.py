@@ -4682,6 +4682,14 @@ def detect_dhl(text: str) -> bool:
         return True
     if _is_dhl_vnpt(text):
         return False
+    # 緬甸 MM10 Hutchison 帳單 (suppliers_myanmar_streamlit.py) 的附件偶爾夾帶
+    # 真正的 DHL 快遞託運單，整份 PDF 的文字 (detect_supplier() 用
+    # extract_text_from_pdf() 合併全部頁面) 會混進 "DHL EXPRESS" 字樣，把這份
+    # Hutchison 帳單誤判成 DHL (2026-12-24 樣本 20251000.pdf)。MM10 自己的
+    # detect 比對第 1 頁重新 OCR 過的文字才找得到帳單內容，這裡用公司全名排除，
+    # 不影響其他真正的 DHL 帳單 (不會印這幾個字)。
+    if "HUTCHISON LOGISTICS MYANMAR" in upper:
+        return False
     return "DHL EXPRESS" in upper or _dhl_is_forwarding(text)
 
 

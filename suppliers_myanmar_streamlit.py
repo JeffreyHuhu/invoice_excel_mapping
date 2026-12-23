@@ -8,8 +8,9 @@ suppliers_indonesia_streamlit.py / suppliers_vietnam_streamlit.py。
 
 編號跟「261216彙總各區物流費用」緬分頁的序號一致 (使用者 2026-12-23 指定)，
 不是依建立順序編號，所以號碼不連續：MM02 曜捷運通(序號2)、MM03 Maersk
-(序號3)、MM06 Kuehne+Nagel(序號6)、MM08 DSV(序號8)。日後新增 Hutchison
-(序號10)/長榮物流(序號9)/華泓國際運輸(序號11) 時，比照用該序號當編號。
+(序號3)、MM06 Kuehne+Nagel(序號6)、MM08 DSV(序號8)、MM10 Hutchison
+(序號10，2026-12-24 建立)。日後新增長榮物流(序號9)/華泓國際運輸(序號11)
+時，比照用該序號當編號。
 
 跟其他國家共用 suppliers_common_streamlit.py 的工具函式。
 """
@@ -827,4 +828,320 @@ register_supplier(
     detect_mm06, parse_mm06,
     extract_total=_mm06_total,
     extract_grand_total=_mm06_grand_total,
+)
+
+
+# ===========================================================================
+# 供應商 MM10：Hutchison Logistics Myanmar Company Ltd. 的
+# "INVOICE/DEBIT NOTE"，MMK 計價 (2026-12-24 建立)
+# ===========================================================================
+#
+# 版面：全部是掃描檔 (Canon 掃描器 + ABBYY/IJ Scan)，PDF 內嵌的 OCR 文字層
+# 不可靠 (常見數字/欄位錯位)，不能直接用 pdfplumber 原生文字層。一份 PDF
+# 有 4~15 頁，只有第 1 頁是帳單，後面是報關單/DHL文件/照片/其他公司發票等
+# 附件 (不轉)。用 page_text=_mm10_page_text 只對第 1 頁重新 OCR，其餘頁留空
+# 字串、退回預設擷取 (沿用內嵌文字層，不用重新 OCR，附件本來就不轉，省時間)。
+#
+# 重新 OCR 第 1 頁要用 tesseract --psm 6 (整頁當一個文字區塊) + 灰階 +
+# 自動對比：預設版面分析 (psm 3) 會把費用表的欄位拆成好幾個區塊分開輸出，
+# 品名跟金額的對應順序整個打亂；psm 6 才會逐列印出
+# 「品名 數量 單價 金額」(使用者 2026-12-24 比對 4 份樣本確認)。
+#
+# 一張單據 = 發票 (SI) + 代墊款 (DN) 兩個 Inv/DN No，各自的費用列混在同一張
+# 費用表：Hutchison 自己的服務費 (Qty=1，Unit Price 跟 Amt 兩欄金額相同) 算
+# SI，代墊款 (沒有 Qty/Unit Price，只有一欄金額) 算 DN。偵測時不看「哪個
+# description」，只看這一列有沒有「單獨一個『1』+ 兩個相同金額」這個結構
+# (比對 description 字樣不夠穩定：掃描檔 OCR 偶爾在代墊款列也黏一個雜訊
+# 數字「1」，例如 "MACCS Fées 1 ' 30,000" 只有 1 個金額卻混進一個「1」，
+# 這種情況看金額數量 (只有 1 個) 比看有沒有「1」準，所以用「金額數量>=2
+# 且前後相等」判斷 SI，不是只看有沒有「1」)。
+#
+# VAT：「5% Commerical Tax for the above」是 SI 欄位裡的稅 (CLAUDE.md VAT
+# 分類第 2 種，整張帳單只有一列稅金，但這裡的「整張」範圍只限 SI 那一組)：
+# 建一個獨立品項，amount=None，vat=金額，invoice_no 算 SI。DN 那一組完全
+# 沒有稅金 (VAT 分類第 3 種)。
+#
+# 查核：掃描檔品項列本身都讀得很穩定 (4 份樣本逐列核對都對)，但帳單最下方
+# 「Total」/「Grand Total」這兩行的 OCR 穩定度明顯較差 (有的樣本整行漏讀、
+# 有的只讀到一半)，不像品項列那麼可靠；extract_total/extract_grand_total
+# 只在原文確實讀到「Total 未稅+稅後金額 代墊款金額」這一行時才回傳數字，
+# 讀不到就不勾稽 (不強行用 OCR 不穩定的欄位去判定 ERROR，寧可讓查驗結果
+# 停在「未勾稽」(低)，也不要因為總額被 OCR 誤讀而冒出假的 TOTAL_MISMATCH)。
+#
+# 不填 (照修改說明)：Job Ref.、ID No.、ID Date、Type (AIR/LCL/FCL、IMP/EXP)、
+# QTY、Cargo、EDNo、ED Date、Delivery Date、From/To、TFS No、BoxTruck No.、
+# PO No、Remarks。Arrive Date、on board date、MBL NO.、Port of Loading、
+# Container no.、Shipper 固定 N/A (版面上沒有對應欄位)。
+
+_MM10_SUPPLIER = "Hutchison Logistics Myanmar Company Ltd."
+
+
+def detect_mm10(text: str) -> bool:
+    """不能只認 "INVOICE/DEBIT NOTE"：PDF 內嵌的 OCR 文字層 (還沒被
+    _mm10_page_text() 重新 OCR 以前) 常把它讀成 "TNVOTCE/DEBrr NOTE" 這種
+    慘不忍睹的亂碼，但公司全名 "Hutchison Logistics Myanmar Company" 這幾個
+    字本身在內嵌文字層反而讀得很穩定 (4 份樣本實測皆同)，用它當辨識依據。"""
+    upper = text.upper()
+    return "HUTCHISON LOGISTICS MYANMAR COMPANY" in upper
+
+
+def _mm10_page_text(pdf_path: str) -> List[str]:
+    """只有第 1 頁 (帳單頁) 需要重新 OCR (見上方版面說明)；其餘頁回傳空字串，
+    交給 supplier_pages() 退回預設擷取 (沿用內嵌文字層，不用 OCR)。"""
+    import pdfplumber
+    import pytesseract
+    from PIL import ImageOps
+    with pdfplumber.open(pdf_path) as pdf:
+        n = len(pdf.pages)
+        if n == 0:
+            return []
+        image = pdf.pages[0].to_image(resolution=300).original
+    gray = ImageOps.autocontrast(image.convert("L"))
+    text = pytesseract.image_to_string(gray, lang="eng", config="--psm 6") or ""
+    return [text] + [""] * (n - 1)
+
+
+def _mm10_num(value: Optional[str]):
+    if not value:
+        return None
+    try:
+        return float(value.replace(",", ""))
+    except ValueError:
+        return None
+
+
+_MM10_INVOICE_NOS_RE = re.compile(r"\S{1,3}\s*/\s*(\d{5,})\s+DN\s*/\s*(\d{5,})")
+_MM10_DATE_RE = re.compile(
+    r"Job\s*Ref\.?\s*:?\s*\S+\s+Date\s*:?\s*(?P<d>\d{1,2})/(?P<m>\d{1,2})/(?P<y>\d{4})")
+_MM10_CONSIGNEE_BLOCK_RE = re.compile(r"INVOICE/DEBIT NOTE\s*\n(.*?)\n\s*No\s*\(", re.DOTALL)
+_MM10_ORDER_RE = re.compile(r"Customer\s*Ref\.?\s*:\s*(?P<ref>.*?)\s*Inv\s*/\s*DN\s*No")
+_MM10_BL_RE = re.compile(r"BL\s*No\.?\s*[:;.,]?\s*(?P<bl>\d{4,})?\s*EDNo")
+_MM10_BOOKING_RE = re.compile(r"Booking\s*No\.?\s*:?\s*(?P<bk>\d{4,})")
+_MM10_POD_RE = re.compile(r"POD\s*[:;]?\s*(?P<pod>[A-Z]{2,8})\s+BoxTruck")
+_MM10_TEU_FEU_RE = re.compile(
+    r"TEU\s*[:.i]?\s*(?P<teu>[0-9Oo])[^0-9A-Za-z]{0,3}FEU\s*:?\s*(?P<feu>[0-9Oo])")
+_MM10_VESSEL_RE = re.compile(r"(?m)Vessel\s*Name\s*:?\s*(?P<vessel>[A-Z][A-Z ]{3,30}?)\s*$")
+
+
+def _mm10_invoice_nos(text: str):
+    """回傳 (SI/xxxxxxxxx, DN/xxxxxxxxx)。掃描檔 OCR 常把 "SI" 讀成 "$1"/"§1"
+    (S 讀成 $/§、I 讀成 1)，"DN" 本身讀得很穩定，用 "DN/數字" 當錨點往前找
+    緊接的那一組斜線號碼即可，不用管 "SI" 本身被讀成什麼。"""
+    m = _MM10_INVOICE_NOS_RE.search(text)
+    if not m:
+        return None, None
+    return f"SI/{m.group(1)}", f"DN/{m.group(2)}"
+
+
+def _mm10_consignee(text: str) -> Optional[str]:
+    """抬頭框公司名稱：在 "INVOICE/DEBIT NOTE" 跟地址行 "No (...)" 之間，
+    客戶代碼 (例 M00083，OCR 常多讀/少讀字母變成 "MO00083"/"Mo0083") 的
+    下一行就是公司名稱，取這個區塊最後一個非空行，不用管代碼本身被讀成
+    什麼樣子。"""
+    m = _MM10_CONSIGNEE_BLOCK_RE.search(text)
+    if not m:
+        return None
+    lines = [ln.strip(" |") for ln in m.group(1).splitlines() if ln.strip(" |")]
+    return lines[-1] if lines else None
+
+
+def _mm10_order_no(text: str) -> Optional[str]:
+    m = _MM10_ORDER_RE.search(text)
+    if not m:
+        return None
+    ref = re.sub(r"[^A-Za-z0-9\-]+$", "", m.group("ref").strip())
+    return ref or None
+
+
+def _mm10_bl_no(text: str) -> Optional[str]:
+    """BL No. 空白時填 Booking No. (使用者指定)。"""
+    m = _MM10_BL_RE.search(text)
+    if m and m.group("bl"):
+        return m.group("bl")
+    m2 = _MM10_BOOKING_RE.search(text)
+    return m2.group("bk") if m2 else None
+
+
+def _mm10_pod(text: str) -> Optional[str]:
+    m = _MM10_POD_RE.search(text)
+    return m.group("pod") if m else None
+
+
+def _mm10_volume(text: str) -> Optional[str]:
+    m = _MM10_TEU_FEU_RE.search(text)
+    if not m:
+        return None
+    def _digit(ch):
+        return 0 if ch.upper() == "O" else int(ch)
+    teu, feu = _digit(m.group("teu")), _digit(m.group("feu"))
+    if teu == 1:
+        return "1 x 20'"
+    if feu == 1:
+        return "1 x 40'"
+    return None
+
+
+def _mm10_vessel(text: str) -> Optional[str]:
+    m = _MM10_VESSEL_RE.search(text)
+    return m.group("vessel").strip() if m else None
+
+
+# 費用品名照帳單固定格式整理成的對照表 (使用者修改說明 + 4 份樣本確認)。
+# SI/DN 分組不是靠這份清單判斷 (見 _mm10_items() 的金額結構判斷)，這份只負責
+# 把 OCR 讀到的雜訊字樣 (例如 "Customs Secu rity Charges"、"MACCS Fées")
+# 轉成乾淨的標準寫法。日後新增代墊款項目種類時，在這裡加一筆即可。
+_MM10_LABELS = [
+    (re.compile(r"Logistics\s+Service\s+Fees\s*-?\s*Imp", re.I), "Logistics Service Fees-Imp"),
+    (re.compile(r"Logistics\s+Service\s+Fees\s*-?\s*Exp", re.I), "Logistics Service Fees-Exp"),
+    (re.compile(r"Document\s+Handling\s+Fees\s*-?\s*Imp", re.I), "Document Handling Fees - Imp"),
+    (re.compile(r"Document\s+Handling\s+Fees\s*-?\s*Exp", re.I), "Document Handling Fees - Exp"),
+    (re.compile(r"5\s*%\s*Commer[ei]+cal\s+Tax\s+for\s+the\s+above", re.I),
+     "5% Commerical Tax for the above"),
+    (re.compile(r"(?P<p>LCL|FCL)\s*Customs\s+Brokerage\s+Fees\s*\(\s*Sea\s*\)\s*-?\s*Exp", re.I),
+     None),  # 動態帶 LCL/FCL 前綴，見下方 _mm10_canonical_desc()
+    (re.compile(r"Customs\s+Brokerage\s+Fees\s*\(\s*Air\s*\)\s*Imp", re.I),
+     "Customs Brokerage Fees (Air) Imp"),
+    (re.compile(r"FCL\s+Trucking\s+Port\s*-?\s*Exp", re.I), "FCL Trucking Port - Exp"),
+    (re.compile(r"FCL\s+Driver\s+Allowance\s*-?\s*Exp", re.I), "FCL Driver Allowance - Exp"),
+    (re.compile(r"FCL\s+Trucking\s+Logistics\s+Service\s*\(\s*Port\s*\)", re.I),
+     "FCL Trucking Logistics Service (Port)"),
+    (re.compile(r"MACCS\s+F[eé]+es", re.I), "MACCS Fees"),
+    (re.compile(r"Documents\s+Copying\s+Charges", re.I), "Documents Copying Charges"),
+    (re.compile(r"Customs\s+Secu\s*rity\s+Charges", re.I), "Customs Security Charges"),
+    (re.compile(r"Port\s+Charges", re.I), "Port Charges"),
+    (re.compile(r"Entrance\s+Fees\s*\(\s*ICD\s*\)", re.I), "Entrance Fees (ICD)"),
+    (re.compile(r"LO\s*/\s*LO\s+Charges\s*\(\s*MT\s+Container\s*\)", re.I),
+     "LO/LO Charges (MT Container)"),
+    (re.compile(r"Bridge,?\s*Toll\s+Fees", re.I), "Bridge,Toll Fees"),
+    (re.compile(r"Empty\s+Container\s+Selection\s+Charge", re.I), "Empty Container Selection Charge"),
+    (re.compile(r"Weight\s+Charge", re.I), "Weight Charge"),
+    (re.compile(r"Demurrage\s+Charges", re.I), "Demurrage Charges"),
+]
+_MM10_NON_ITEM_RE = re.compile(r"^(Total|Grand\s+Total|Sub\s*Total|Amount\s+Due)\b", re.I)
+
+
+def _mm10_canonical_desc(raw: str) -> Optional[str]:
+    """OCR 雜訊字樣 -> 標準費用名稱。抓不到任何已知項目、但看起來是
+    Total/Grand Total 這類小計列 (理論上已經被 _mm10_item_block() 的結束
+    錨點擋在費用表外，這裡多一層保險) 時回傳 None，呼叫端跳過該列，不當
+    成一筆假費用。真的遇到還沒收錄的新代墊款項目時，照 OCR 原文輸出
+    (不要憑空丟掉，缺字再回來補這份清單)。"""
+    cleaned = re.sub(r"\s+", " ", raw).strip(" :;,.")
+    if not cleaned or _MM10_NON_ITEM_RE.match(cleaned):
+        return None
+    for pat, canonical in _MM10_LABELS:
+        m = pat.search(cleaned)
+        if not m:
+            continue
+        if canonical is None:  # LCL/FCL Customs Brokerage Fees (Sea)-Exp
+            return f"{m.group('p').upper()} Customs Brokerage Fees (Sea)-Exp"
+        return canonical
+    return cleaned
+
+
+_MM10_REMARK_CUT_RE = re.compile(r"CR|for\s+inspection", re.I)
+_MM10_NUM_RE = re.compile(r"\d{1,3}(?:,\d{3})+|\d{2,}")
+
+
+def _mm10_item_block(text: str) -> str:
+    """費用表範圍：從 "Vessel Name" 那一行之後開始，到第一個 "Total"
+    (不管是獨立一行的 "Total xxx" 還是 "Grand Total xxx"，兩者都含
+    "Total" 這個字) 為止；掃描品質不穩定、兩者都讀不到時，改用條款文字
+    "(All service" 當結束點；兩個都讀不到才取到全文結尾。"""
+    start_m = re.search(r"Vessel\s*Name\b.*", text)
+    rest = text[start_m.end():] if start_m else text
+    end_m = re.search(r"\bTotal\b", rest, re.I)
+    if not end_m:
+        end_m = re.search(r"\(?\s*All\s+service", rest, re.I)
+    return rest[:end_m.start()] if end_m else rest
+
+
+def _mm10_items(text: str, si_no: str, dn_no: str) -> List[Dict]:
+    """逐列判斷 SI/DN：有 Qty/Unit Price 欄的 SI 費用列會印成『品名 1 單價
+    junk 金額』，因為 Qty=1，單價跟金額剛好是同一個數字印兩次；代墊款的
+    DN 費用列沒有 Qty/Unit Price 欄，只印一個金額。用『這一列抓到幾個金額、
+    前後是否相等』判斷比直接找有沒有一個單獨的『1』準，因為掃描檔 OCR
+    偶爾會在 DN 列也混進一個雜訊『1』(例如 "MACCS Fées 1 ' 30,000" 其實
+    只有 1 個金額)，見上方供應商說明。"""
+    items: List[Dict] = []
+    for raw_line in _mm10_item_block(text).splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        trimmed = _MM10_REMARK_CUT_RE.split(line, maxsplit=1)[0]
+        nums = _MM10_NUM_RE.findall(trimmed)
+        if not nums:
+            continue
+        first_num_m = _MM10_NUM_RE.search(trimmed)
+        desc = _mm10_canonical_desc(trimmed[:first_num_m.start()])
+        if desc is None:
+            continue
+        values = [_mm10_num(n) for n in nums]
+        is_si = len(values) >= 2 and values[0] == values[-1]
+        amount = values[-1]
+        if "Commerical Tax" in desc:
+            items.append({"invoice_no": si_no, "description": desc, "amount": None, "vat": amount})
+        else:
+            items.append({"invoice_no": si_no if is_si else dn_no,
+                           "description": desc, "amount": amount, "vat": None})
+    return items
+
+
+_MM10_TOTAL_LINE_RE = re.compile(
+    r"(?<!Grand )\bTotal\b\D*?(?P<n1>\d{1,3}(?:,\d{3})+)(?:\D+(?P<n2>\d{1,3}(?:,\d{3})+))?", re.I)
+
+
+def _mm10_extract_total(text: str):
+    """DN 那一組完全沒有稅金 (見上方供應商說明)，帳單自己印的「Total」那一行
+    第 2 個數字就是 DN 的未稅 (也是唯一) 總額；OCR 這一行常常整行漏讀，讀不到
+    就不勾稽 (回傳 None，不是 0，不會被當成不一致)。"""
+    _, dn_no = _mm10_invoice_nos(text)
+    m = _MM10_TOTAL_LINE_RE.search(text)
+    if not dn_no or not m or not m.group("n2"):
+        return None
+    return {dn_no: _mm10_num(m.group("n2"))}
+
+
+def _mm10_extract_grand_total(text: str):
+    """SI 那一組帳單自己印的「Total」第 1 個數字已經是含稅總額 (未稅費用+
+    5% 稅)，直接當 SI 這張發票的含稅總額勾稽用。"""
+    si_no, _ = _mm10_invoice_nos(text)
+    m = _MM10_TOTAL_LINE_RE.search(text)
+    if not si_no or not m:
+        return None
+    return {si_no: _mm10_num(m.group("n1"))}
+
+
+def parse_mm10(text: str) -> Dict:
+    si_no, dn_no = _mm10_invoice_nos(text)
+    date_m = _MM10_DATE_RE.search(text)
+
+    header = {
+        "invoice_date": (_format_date_en(date_m.group("d"), date_m.group("m"), date_m.group("y"))
+                         if date_m else None),
+        "supplier": _MM10_SUPPLIER,
+        "consignee": _mm10_consignee(text),
+        "order_no": _mm10_order_no(text) or "N/A",
+        "arrive_date": "N/A",
+        "onboard_date": "N/A",
+        "bl_no": _mm10_bl_no(text) or "N/A",
+        "mbl_no": "N/A",
+        "port_of_loading": "N/A",
+        "port_of_discharge": _mm10_pod(text) or "N/A",
+        "volume": _mm10_volume(text) or "N/A",
+        "vessel": _mm10_vessel(text) or "N/A",
+        "container_no": "N/A",
+        "shipper": "N/A",
+    }
+    items = _mm10_items(text, si_no or "N/A", dn_no or "N/A") or [{}]
+    return {"header": {}, "items": [{**header, **it} for it in items]}
+
+
+register_supplier(
+    "MM10", _MM10_SUPPLIER,
+    detect_mm10, parse_mm10,
+    multi_page=True,
+    page_text=_mm10_page_text,
+    extract_total=_mm10_extract_total,
+    extract_grand_total=_mm10_extract_grand_total,
 )
