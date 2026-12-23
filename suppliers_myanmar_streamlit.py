@@ -8,9 +8,10 @@ suppliers_indonesia_streamlit.py / suppliers_vietnam_streamlit.py。
 
 編號跟「261216彙總各區物流費用」緬分頁的序號一致 (使用者 2026-12-23 指定)，
 不是依建立順序編號，所以號碼不連續：MM02 曜捷運通(序號2)、MM03 Maersk
-(序號3)、MM06 Kuehne+Nagel(序號6)、MM08 DSV(序號8)、MM10 Hutchison
-(序號10，2026-12-24 建立)。日後新增長榮物流(序號9)/華泓國際運輸(序號11)
-時，比照用該序號當編號。
+(序號3)、MM06 Kuehne+Nagel(序號6)、MM08 DSV(序號8)、MM09 長榮物流
+(序號9，EVERGREEN LOGISTICS CORP.，2026-12-24 建立)、MM10 Hutchison
+(序號10，2026-12-24 建立)。日後新增華泓國際運輸(序號11) 時，比照用該
+序號當編號。
 
 跟其他國家共用 suppliers_common_streamlit.py 的工具函式。
 """
@@ -21,6 +22,7 @@ from typing import Dict, List, Optional
 from extract_utils_streamlit import register_supplier
 from suppliers_common_streamlit import (
     _format_date_en, _format_date_en_from_month_name, _dsv_parse_date,
+    _vn_text, _vn_num,
 )
 
 
@@ -885,9 +887,74 @@ def detect_mm10(text: str) -> bool:
     return "HUTCHISON LOGISTICS MYANMAR COMPANY" in upper
 
 
+def _mm10_rescue_totals_text(page) -> str:
+    """整頁 OCR (--psm 6) 偶爾完全讀不到頁尾「Total/Grand Total」這兩行 (見
+    sample4 FCL 實測)；就算讀到，個別數字也常誤判 (6→5、1→l、0→O 等)。但
+    PDF 內嵌文字層 (未經整頁 OCR 重算) 的「Total」「Grand」這兩個字本身位置
+    抓得很準。改成：用內嵌文字層先定位這兩個字的座標，只對「數字本身」
+    各自切一塊小範圍，用 600dpi 向量裁切 (不是把整頁圖放大，裁切清晰度才夠)
+    重新 OCR，兩個數字不會因為切成同一塊而黏在一起讀不出空格。「Total」
+    那一行左欄是 SI (含稅) 總額、右欄是 DN 總額 (不含稅)，4 份樣本實測皆同；
+    只有部分發票才印「Grand Total」(= SI+DN 合計，兩組都有才會印)。"""
+    import pytesseract
+    from PIL import ImageOps
+    try:
+        words = page.extract_words()
+    except Exception:
+        return ""
+    label_words = [w for w in words if w["text"].strip().lower() == "total"]
+    if not label_words:
+        return ""
+    lines_out = []
+    seen_tops = set()
+    for tw in label_words:
+        top = tw["top"]
+        key = round(top)
+        if key in seen_tops:
+            continue
+        seen_tops.add(key)
+        same_line = [w for w in words if abs(w["top"] - top) <= 3]
+        same_line.sort(key=lambda w: w["x0"])
+        is_grand = any(w["text"].strip().lower() == "grand" for w in same_line)
+        num_words = [w for w in same_line if w["text"].strip().lower() not in ("total", "grand")]
+        if not num_words:
+            continue
+        nums = []
+        for nw in num_words:
+            x0, x1 = nw["x0"] - 4, nw["x1"] + 4
+            y0, y1 = nw["top"] - 4, nw["bottom"] + 4
+            try:
+                crop = page.within_bbox((max(0, x0), max(0, y0),
+                                          min(page.width, x1), min(page.height, y1)))
+                img = crop.to_image(resolution=600).original
+            except Exception:
+                nums = []
+                break
+            gray = ImageOps.autocontrast(img.convert("L"))
+            ocr_text = ""
+            for psm in (7, 8, 6):
+                ocr_text = pytesseract.image_to_string(
+                    gray, lang="eng",
+                    config=f"--psm {psm} -c tessedit_char_whitelist=0123456789,").strip()
+                if re.fullmatch(r"\d[\d,]*\d|\d+", ocr_text):
+                    break
+            m = re.fullmatch(r"\d[\d,]*\d|\d+", ocr_text)
+            if not m:
+                nums = []
+                break
+            nums.append(m.group(0))
+        if len(nums) < len(num_words):
+            continue
+        label = "Grand Total" if is_grand else "Total"
+        lines_out.append(f"{label} " + " ".join(nums))
+    return "\n".join(lines_out)
+
+
 def _mm10_page_text(pdf_path: str) -> List[str]:
     """只有第 1 頁 (帳單頁) 需要重新 OCR (見上方版面說明)；其餘頁回傳空字串，
-    交給 supplier_pages() 退回預設擷取 (沿用內嵌文字層，不用 OCR)。"""
+    交給 supplier_pages() 退回預設擷取 (沿用內嵌文字層，不用 OCR)。頁尾
+    Total/Grand Total 另外用 _mm10_rescue_totals_text() 補救，補到的話放在
+    最前面，讓 _MM10_TOTAL_LINE_RE 優先比對到這個乾淨版本 (見該函式說明)。"""
     import pdfplumber
     import pytesseract
     from PIL import ImageOps
@@ -895,9 +962,13 @@ def _mm10_page_text(pdf_path: str) -> List[str]:
         n = len(pdf.pages)
         if n == 0:
             return []
-        image = pdf.pages[0].to_image(resolution=300).original
+        page = pdf.pages[0]
+        image = page.to_image(resolution=300).original
+        rescue = _mm10_rescue_totals_text(page)
     gray = ImageOps.autocontrast(image.convert("L"))
     text = pytesseract.image_to_string(gray, lang="eng", config="--psm 6") or ""
+    if rescue:
+        text = rescue + "\n" + text
     return [text] + [""] * (n - 1)
 
 
@@ -1144,4 +1215,157 @@ register_supplier(
     page_text=_mm10_page_text,
     extract_total=_mm10_extract_total,
     extract_grand_total=_mm10_extract_grand_total,
+)
+
+
+# ===========================================================================
+# 供應商 MM09：EVERGREEN LOGISTICS CORP. (長榮物流，台北開單，目的港緬甸
+# YANGON) 的 "INVOICE"，USD 計價，Excel 帳單 (.xls 舊格式，1 份檔案 1 張
+# 工作表 Sheet0、1 張發票)
+# ===========================================================================
+#
+# 版面：A 欄是標籤、C 欄固定 ":"、D 欄是值 (例 "B/L  No." : "ARM0447087")。
+# "To" 出現 2 次：第 1 個 (表頭，Bill-to) 是 CONSIGNEE，第 2 個 (From 下面)
+# 是目的港 (Port of discharge)。
+#
+# VAT：帳單完全沒有稅金欄 (vat 全部留 None，不傳 extract_grand_total，見
+# CLAUDE.md VAT 分類第 3 種)。查核只做「費用加總 = 帳單印的 Total 列
+# USD」(sheet_totals)。帳單沒有發票號碼，INVOICE NO/B/L NO. 都用 B/L No.。
+#
+# 不填 (照修改說明)：Quantity、Unit、Rate、Carrier、Account、Remark (銀行
+# 資料)；Order No./MBL NO./Shipper 固定 "N/A"。
+#
+# Volume 格式是這家供應商專屬的寫法 (使用者修改說明指定「數量 + 櫃型」，
+# 例 "1 x 20'"、"1 x 40'HQ")，不是全供應商共用的 _fmt_volume() 格式——
+# 不要套用別家的材積格式 (CLAUDE.md「其他經驗」已說明每家格式可能不同)。
+
+_MM09_SUPPLIER = "EVERGREEN LOGISTICS CORP."
+
+_MM09_DATE_RE = re.compile(r"([A-Za-z]{3})\.?\s*(\d{1,2}),\s*(\d{4})")
+_MM09_CONTAINER_RE = re.compile(r"([A-Z]{3,4}\d{6,7})\s*\(([^)]+)\)")
+
+
+def detect_mm09(text: str) -> bool:
+    upper = text.upper()
+    return "EVERGREEN LOGISTICS CORP." in upper and "FREIGHT & CHARGE" in upper
+
+
+def _mm09_date(value) -> Optional[str]:
+    m = _MM09_DATE_RE.match(_vn_text(value))
+    if not m:
+        return None
+    month_abbr, day, year = m.groups()
+    return _format_date_en_from_month_name(day, month_abbr, year)
+
+
+def _mm09_volume_containers(value):
+    """Container No. 欄 (例 "CMAU2021368(20')")：回傳 (Volume, Container no.)。
+    Volume 用「數量 x 櫃型」(照原文大小寫/撇號)，多種櫃型用「, 」；Container
+    no. 去掉括號，多個用「, 」。"""
+    text = _vn_text(value)
+    items = _MM09_CONTAINER_RE.findall(text)
+    if not items:
+        return None, (text or None)
+    numbers = ", ".join(num for num, _ in items)
+    counts: Dict[str, int] = {}
+    order: List[str] = []
+    for _, kind in items:
+        kind = kind.strip()
+        if kind not in counts:
+            counts[kind] = 0
+            order.append(kind)
+        counts[kind] += 1
+    volume = ", ".join(f"{counts[k]} x {k}" for k in order)
+    return volume, numbers
+
+
+def _mm09_fields(rows) -> Dict[str, list]:
+    """逐列掃描「標籤 : 值」列 (A 欄標籤、C 欄 ':'、D 欄值)，回傳
+    標籤 (連續空白壓成一個、大寫) -> [值, ...] (可能重複，例如 "To")。"""
+    fields: Dict[str, list] = {}
+    for row in rows:
+        if len(row) < 4 or _vn_text(row[2]) != ":":
+            continue
+        label = _vn_text(row[0])
+        if not label:
+            continue
+        fields.setdefault(re.sub(r"\s+", " ", label).upper(), []).append(row[3])
+    return fields
+
+
+def _mm09_items_and_total(rows):
+    """"Freight & Charge" 表頭列之後逐列擷取品項，直到 "Total" 列收尾 (同名
+    費用可能出現 2 次，都要列，不合併)。"""
+    start = None
+    for i, row in enumerate(rows):
+        if row and _vn_text(row[0]).upper() == "FREIGHT & CHARGE":
+            start = i + 1
+            break
+    items: List[Dict] = []
+    total = None
+    if start is None:
+        return items, total
+    for row in rows[start:]:
+        desc = _vn_text(row[0]) if row else ""
+        if not desc:
+            continue
+        if desc.upper() == "TOTAL":
+            total = _vn_num(row[9] if len(row) > 9 else None)
+            break
+        items.append({"description": desc, "amount": _vn_num(row[9] if len(row) > 9 else None), "vat": None})
+    return items, total
+
+
+def _mm09_doc(rows):
+    fields = _mm09_fields(rows)
+
+    def first(label):
+        values = fields.get(label)
+        return values[0] if values else None
+
+    to_values = fields.get("TO", [])
+    consignee = _vn_text(to_values[0]) or None if to_values else None
+    port_of_discharge = _vn_text(to_values[1]) or None if len(to_values) > 1 else None
+    raw_supplier = rows[1][0] if len(rows) > 1 else None
+    supplier = str(raw_supplier).split("\n")[0].strip() if raw_supplier else None
+    bl_no = _vn_text(first("B/L NO.")) or None
+    volume, container_no = _mm09_volume_containers(first("CONTAINER NO."))
+    items, total = _mm09_items_and_total(rows)
+
+    header = {
+        "invoice_no": bl_no,
+        "invoice_date": _mm09_date(first("ISSUE DATE")),
+        "supplier": supplier,
+        "consignee": consignee,
+        "order_no": "N/A",
+        "arrive_date": _mm09_date(first("ETA")),
+        "onboard_date": _mm09_date(first("O/B DATE")),
+        "bl_no": bl_no,
+        "mbl_no": "N/A",
+        "port_of_loading": _vn_text(first("FROM")) or None,
+        "port_of_discharge": port_of_discharge,
+        "volume": volume,
+        "vessel": _vn_text(first("VSL/VOY")) or None,
+        "container_no": container_no,
+        "shipper": "N/A",
+    }
+    items = items or [{}]
+    return {"header": {}, "items": [{**header, **it} for it in items]}, bl_no, total
+
+
+def sheet_parse_mm09(book) -> List[Dict]:
+    return [_mm09_doc(rows)[0] for _, rows in book.sheets]
+
+
+def sheet_totals_mm09(book) -> List[Dict]:
+    totals = []
+    for _, rows in book.sheets:
+        _, bl_no, total = _mm09_doc(rows)
+        totals.append({"invoice_no": bl_no, "total": total})
+    return totals
+
+
+register_supplier(
+    "MM09", _MM09_SUPPLIER, detect_mm09, None,
+    sheet_parse=sheet_parse_mm09, sheet_totals=sheet_totals_mm09,
 )

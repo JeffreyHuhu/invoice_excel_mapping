@@ -118,6 +118,9 @@ SUPPLIER_NUMBERS = {
     # 工作表序號 6：Kuehne + Nagel Limited Myanmar 的 "SALES INVOICE"
     # (2026-12-18 建立)；廠商代號待使用者補 (暫留空字串)
     "MM06": ("MM06", "", "Kuehne + Nagel Limited Myanmar"),
+    # 工作表序號 9：EVERGREEN LOGISTICS CORP. (長榮物流) 的 Excel .xls
+    # INVOICE (2026-12-24 建立)；廠商代號待使用者補 (暫留空字串)
+    "MM09": ("MM09", "", "EVERGREEN LOGISTICS CORP."),
 }
 
 for _key, (_number, _vendor_code, _name) in SUPPLIER_NUMBERS.items():
