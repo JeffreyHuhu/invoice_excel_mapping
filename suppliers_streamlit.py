@@ -103,19 +103,21 @@ SUPPLIER_NUMBERS = {
     "DHL_VN": ("VN13", "100007618", "CTY CP GIAO NHẬN TOÀN CẦU DHL (VIỆTNAM)"),
     "EXPEDITORS": ("VN15", "100008945", "CÔNG TY TNHH EXPEDITORS VIỆT NAM"),
     "YUSEN": ("VN20", "100007349", "CHI NHÁNH CÔNG TY TNHH YUSEN LOGISTICS (VIỆTNAM) TẠI THÀNH PHỐ HỒ CHÍ MINH"),
-    # 緬甸第 1 家供應商：曜捷運通 (OPL) 的緬甸 Dest 美金 OUTBOUND INVOICE，同一家公司
+    # 緬甸供應商編號跟「261216彙總各區物流費用」緬分頁的序號一致
+    # (使用者 2026-12-23 指定，不是依建立順序編號，所以號碼不連續)。
+    # 工作表序號 2：曜捷運通 (OPL) 的緬甸 Dest 美金 OUTBOUND INVOICE，同一家公司
     # 廠商代號跟 OPL/OPL_USD 相同 (2026-12-10 建立)
-    "MM01": ("MM01", "100004377", "OPL曜捷(緬甸)"),
-    # 緬甸第 2 家供應商：DSV Air & Sea (Myanmar) Limited，依幣別分 MM02_USD／
-    # MM02_MMK (2026-12-18 建立)；廠商代號待使用者補 (暫留空字串)
-    "MM02_USD": ("MM02", "", "DSV Air & Sea (Myanmar) Limited"),
-    "MM02_MMK": ("MM02", "", "DSV Air & Sea (Myanmar) Limited"),
-    # 緬甸第 3 家供應商：Maersk Logistics & Services Myanmar Ltd 的
+    "MM02": ("MM02", "100004377", "OPL曜捷(緬甸)"),
+    # 工作表序號 8：DSV Air & Sea (Myanmar) Limited，依幣別分 MM08_USD／
+    # MM08_MMK (2026-12-18 建立)；廠商代號待使用者補 (暫留空字串)
+    "MM08_USD": ("MM08", "", "DSV Air & Sea (Myanmar) Limited"),
+    "MM08_MMK": ("MM08", "", "DSV Air & Sea (Myanmar) Limited"),
+    # 工作表序號 3：Maersk Logistics & Services Myanmar Ltd 的
     # "INVOICE / TAX INVOICE" (2026-12-18 建立)；廠商代號待使用者補 (暫留空字串)
     "MM03": ("MM03", "", "Maersk Logistics & Services Myanmar Ltd"),
-    # 緬甸第 4 家供應商：Kuehne + Nagel Limited Myanmar 的 "SALES INVOICE"
+    # 工作表序號 6：Kuehne + Nagel Limited Myanmar 的 "SALES INVOICE"
     # (2026-12-18 建立)；廠商代號待使用者補 (暫留空字串)
-    "MM04": ("MM04", "", "Kuehne + Nagel Limited Myanmar"),
+    "MM06": ("MM06", "", "Kuehne + Nagel Limited Myanmar"),
 }
 
 for _key, (_number, _vendor_code, _name) in SUPPLIER_NUMBERS.items():

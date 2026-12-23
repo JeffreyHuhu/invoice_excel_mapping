@@ -180,5 +180,52 @@
   "TIMES_CARGO_USD": {
     "config": {},
     "score": 1.0
+  },
+  "CH01": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH02": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH03": {
+    "config": {},
+    "score": 1.0
+  },
+  "REIMBURSEMENT": {
+    "config": {},
+    "score": 1.0
+  },
+  "MM02": {
+    "config": {},
+    "score": 1.0
+  },
+  "FEDEX": {
+    "config": {},
+    "score": 1.0
+  },
+  "SINAR_JAYA": {
+    "config": {},
+    "score": 1.0
+  },
+  "MM08_USD": {
+    "config": {},
+    "score": 1.0
+  },
+  "MM08_MMK": {
+    "config": {},
+    "score": 1.0
+  },
+  "MM03": {
+    "config": {
+      "x_tolerance": 1,
+      "y_tolerance": 1
+    },
+    "score": 1.0
+  },
+  "MM06": {
+    "config": {},
+    "score": 1.0
   }
 }

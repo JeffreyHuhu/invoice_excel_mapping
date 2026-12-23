@@ -238,11 +238,11 @@ def detect_kuehne_nagel(text: str) -> bool:
     # 越南 KN (VN10，越南文電子發票/附件清單) 另有規則 KN_VN
     if "KUEHNE + NAGEL" in upper and ("HÓA ĐƠN" in upper or "HOÁ ĐƠN" in upper or "VIỆT NAM" in upper):
         return False
-    # 緬甸 KN (MM04，INVOICE NO. 開頭 RGN、幣別 MMK) 另有規則 MM04，在
-    # suppliers_myanmar_streamlit.py；MM04 帳單的 IMPORT OFFICE/NOTIFY 欄位
+    # 緬甸 KN (MM06，INVOICE NO. 開頭 RGN、幣別 MMK) 另有規則 MM06，在
+    # suppliers_myanmar_streamlit.py；MM06 帳單的 IMPORT OFFICE/NOTIFY 欄位
     # 本來就印著 "KUEHNE + NAGEL S. A." 字樣，"KUEHNE"/"NAGEL" 兩個字都會
     # 命中這裡，所以要先排除，不要讓這支先註冊的通用 KN 規則吃到緬甸帳單
-    # (這支規則沒有處理 MM04 版面插在費用列中間的浮水印字母) (2026-12-18)。
+    # (這支規則沒有處理 MM06 版面插在費用列中間的浮水印字母) (2026-12-18)。
     if re.search(r"\bRGN\d+\b", upper) and "MMK" in upper:
         return False
     # DSV 印尼帳單的附件 (例如 "Nama : KUEHNE NAGEL INDONESIA") 會印 KUEHNE NAGEL，
@@ -8367,8 +8367,8 @@ def detect_opl_usd(text: str) -> bool:
     if "L001-103007369" in text:
         return False
     upper = text.upper()
-    # Dest 是緬甸 (YANGON, MYANMAR) 的 OUTBOUND INVOICE 歸獨立供應商 MM01
-    # (suppliers_myanmar_streamlit.py，2026-12-10)，不要搶著認；不要改 MM01
+    # Dest 是緬甸 (YANGON, MYANMAR) 的 OUTBOUND INVOICE 歸獨立供應商 MM02
+    # (suppliers_myanmar_streamlit.py，2026-12-10)，不要搶著認；不要改 MM02
     # 的擷取規則，這裡只是避免 OPL_USD 搶著認。
     if "MYANMAR" in upper:
         return False

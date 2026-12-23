@@ -179,16 +179,17 @@ _YUSEN_DESC_ALIASES = {
 _TIMES_CARGO_DESC_ALIASES = {
     "D/O - Delivery Order Fee": "D/O",
 }
-# 緬甸 MM01 (ORIENTAL POWER LOGISTICS)：OCEAN FREIGHT/EXW LOCAL HANDLING/
-# VALUE PROTECTION 拼字錯誤或格式不一致，TRUCKING FEE/CHARGE 跟 TRUCK CHARGE
-# 是同義詞，POL Documentation Fee (DOC) 有無 POL 字首都算同一筆，B/L CHG 是
-# DOCUMENT (B/L) FEE 的縮寫，DG CGO EXTRA CHG/HAZARDOUS ADDITIONAL CHARGE/
-# PSA DG SURCHARGE/DG SURCHARGE 都是同一種危險品附加費 (使用者 2026-12-10
-# 確認)。括號內客戶/據點代碼 (EXW-xxx、PT.xxx) 使用者 2026-12-10 要求整個
-# 拿掉，同一種費用全部併成一個名稱 (這個決定只適用 MM01，其他供應商的
-# DESC_ALIASES 仍然保留客戶代碼，不要照搬)；不碰 "(O/F)"/"(DOC)"/"(B/L)"
-# 這種屬於費用本身縮寫的括號。COMBINE BL FEE 是不同性質的費用，不合併。
-_MM01_DESC_ALIASES = {
+# 緬甸 MM02 (ORIENTAL POWER LOGISTICS，曜捷運通，工作表序號 2)：OCEAN
+# FREIGHT/EXW LOCAL HANDLING/VALUE PROTECTION 拼字錯誤或格式不一致，
+# TRUCKING FEE/CHARGE 跟 TRUCK CHARGE 是同義詞，POL Documentation Fee
+# (DOC) 有無 POL 字首都算同一筆，B/L CHG 是 DOCUMENT (B/L) FEE 的縮寫，
+# DG CGO EXTRA CHG/HAZARDOUS ADDITIONAL CHARGE/PSA DG SURCHARGE/DG
+# SURCHARGE 都是同一種危險品附加費 (使用者 2026-12-10 確認)。括號內客戶/
+# 據點代碼 (EXW-xxx、PT.xxx) 使用者 2026-12-10 要求整個拿掉，同一種費用
+# 全部併成一個名稱 (這個決定只適用 MM02，其他供應商的 DESC_ALIASES 仍然
+# 保留客戶代碼，不要照搬)；不碰 "(O/F)"/"(DOC)"/"(B/L)" 這種屬於費用本身
+# 縮寫的括號。COMBINE BL FEE 是不同性質的費用，不合併。
+_MM02_DESC_ALIASES = {
     "Ocean Freight": "OCEAN FREIGHT(O/F)",
     "O/F": "OCEAN FREIGHT(O/F)",
     "Ocean Freight (O/F)": "OCEAN FREIGHT(O/F)",
@@ -237,7 +238,7 @@ _MM01_DESC_ALIASES = {
     "POL DOCUMENT (B/L) FEE(PT.PELANGI)": "POL-DOCUMENT (B/L) FEE(PT.PELANGI)",
     "POL THC+LOCAL": "POL-THC+LOCAL",
     # 括號內客戶/據點代碼拿掉，同一種費用全部併成一個名稱 (使用者 2026-12-10
-    # 要求；跟上面「不拿掉客戶代碼」的決定相反，MM01 專屬，其他供應商不受影響)。
+    # 要求；跟上面「不拿掉客戶代碼」的決定相反，MM02 專屬，其他供應商不受影響)。
     # 不碰 "(O/F)"/"(DOC)"/"(B/L)" 這種屬於費用本身縮寫的括號。
     "TRUCK CHARGE(PT.LIANHUA)": "TRUCK CHARGE",
     "EDI(PT.LIANHUA)": "EDI",
@@ -320,7 +321,7 @@ DESCRIPTION_ALIASES: Dict[str, Dict[str, str]] = {
     "HANDAL": _HANDAL_DESC_ALIASES,
     "YUSEN": _YUSEN_DESC_ALIASES,
     "TIMES_CARGO": _TIMES_CARGO_DESC_ALIASES,
-    "MM01": _MM01_DESC_ALIASES,
+    "MM02": _MM02_DESC_ALIASES,
 }
 
 

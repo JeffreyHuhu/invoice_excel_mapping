@@ -2,9 +2,14 @@
 """
 suppliers_myanmar_streamlit.py
 ===============================
-緬甸供應商 (MM01~) 的 detect_xxx()/parse_xxx()，用 register_supplier()
+緬甸供應商 (MM02~) 的 detect_xxx()/parse_xxx()，用 register_supplier()
 註冊到 extract_utils_streamlit.SUPPLIER_REGISTRY。寫法仿照
 suppliers_indonesia_streamlit.py / suppliers_vietnam_streamlit.py。
+
+編號跟「261216彙總各區物流費用」緬分頁的序號一致 (使用者 2026-12-23 指定)，
+不是依建立順序編號，所以號碼不連續：MM02 曜捷運通(序號2)、MM03 Maersk
+(序號3)、MM06 Kuehne+Nagel(序號6)、MM08 DSV(序號8)。日後新增 Hutchison
+(序號10)/長榮物流(序號9)/華泓國際運輸(序號11) 時，比照用該序號當編號。
 
 跟其他國家共用 suppliers_common_streamlit.py 的工具函式。
 """
@@ -19,18 +24,18 @@ from suppliers_common_streamlit import (
 
 
 # ===========================================================================
-# 供應商 MM01：ORIENTAL POWER LOGISTICS CO., LTD. (曜捷運通，台灣開單，
+# 供應商 MM02：ORIENTAL POWER LOGISTICS CO., LTD. (曜捷運通，台灣開單，
 # Dest 是緬甸 YANGON) 的 "OUTBOUND INVOICE"，USD 計價
 # ===========================================================================
 #
 # 版面：可編輯 PDF (有文字層)。頁首公司名稱/地址/電話/Remark 銀行資料每個字
-# 重複 4 次 (粗體疊印)，不拿來用；公司名稱固定填 _MM01_SUPPLIER。表頭欄位
+# 重複 4 次 (粗體疊印)，不拿來用；公司名稱固定填 _MM02_SUPPLIER。表頭欄位
 # (DATE/S/O#/FILE NO/HB/L/ON BOARD/MESSR/POL/Dest/CNEE/VSL/VOY/LINE/(CBM)/
 # (KGS)/CNTR NO) 都是乾淨文字，不受疊印影響。
 #
 # 曜捷運通同一家公司也開「印尼」線的美金 Debit Note (見
 # suppliers_indonesia_streamlit.py 的 OPL_USD)，版面幾乎一樣；用 Dest/CNEE
-# 裡的 "MYANMAR" 區分成獨立供應商 MM01 (detect_opl_usd() 已經排除
+# 裡的 "MYANMAR" 區分成獨立供應商 MM02 (detect_opl_usd() 已經排除
 # "MYANMAR" 的帳單，交給這裡認)。不要改 OPL_USD 的擷取規則。
 #
 # VAT：帳單完全沒有稅金欄 (vat 全部留 None，不傳 extract_grand_total，
@@ -41,15 +46,15 @@ from suppliers_common_streamlit import (
 # Sales、Issue Place、(KGS)、P'KGS、匯率 (US$1=NT$)、銀行資料、經辦人、
 # Arrive Date、MBL NO.、Shipper (都填 "N/A")。
 
-_MM01_SUPPLIER = "ORIENTAL POWER LOGISTICS CO., LTD."
+_MM02_SUPPLIER = "ORIENTAL POWER LOGISTICS CO., LTD."
 
 
-def detect_mm01(text: str) -> bool:
+def detect_mm02(text: str) -> bool:
     upper = text.upper()
     return "OUTBOUND INVOICE" in upper and "MYANMAR" in upper
 
 
-def _mm01_num(value: Optional[str]):
+def _mm02_num(value: Optional[str]):
     if not value:
         return None
     try:
@@ -58,9 +63,9 @@ def _mm01_num(value: Optional[str]):
         return None
 
 
-def _mm01_trim(value: Optional[str]) -> Optional[str]:
+def _mm02_trim(value: Optional[str]) -> Optional[str]:
     """CBM 數字去掉多餘的小數尾數 0 ('11.830' -> '11.83'、'2.918' 不變)。"""
-    num = _mm01_num(value)
+    num = _mm02_num(value)
     return f"{num:g}" if num is not None else None
 
 
@@ -76,31 +81,31 @@ def _mm01_trim(value: Optional[str]) -> Optional[str]:
 #     本身是 USD 計價，AMT 欄本來就是美金，直接用 AMT。
 # 規則：單價幣別是 USD/US$ 時取 AMT 欄；不是的話 (CNY 等) 改取句尾換算後的
 # US$ 金額 (NT$ 換算後金額不是美金，不會出現在 CNY 單價列，不用處理)。
-_MM01_ITEM_RE = re.compile(
+_MM02_ITEM_RE = re.compile(
     r"^(?P<desc>[A-Za-z][A-Za-z0-9/&().,'+\- ]*?)\s+"
     r"(?P<qty>\d+X\d{2}'?[A-Z]{0,3}|MINI|[\d.,]+\s*[A-Z]+)\s+"
     r"(?P<cur>[A-Z]{3}|US\$)\s+(?P<price>[\d.,]+)\s+(?P<amt>[\d.,]+)\s+"
     r"(?P<payer>.+?)\s+(?:US\$|NT\$)\s*(?P<term>[\d,]+(?:\.\d+)?)\s*$")
 
-_MM01_DATE_RE = re.compile(r"(?m)^DATE\s*:\s*(\d{1,2})/(\d{1,2})/(\d{4})\s*$")
-_MM01_SO_RE = re.compile(r"S/O#\s*:\s*(\S+)")
-_MM01_FILE_NO_RE = re.compile(r"FILE NO\s*:\s*(\S+)")
-_MM01_HBL_RE = re.compile(r"HB/L\s*:\s*(\S+)")
-_MM01_ONBOARD_RE = re.compile(r"ON BOARD\s*:\s*([A-Z]{3})\.?\s*(\d{1,2})\s*,\s*(\d{4})")
-_MM01_POL_RE = re.compile(r"(?m)^POL\s*:\s*(.+?)\s*$")
-_MM01_DEST_RE = re.compile(r"(?m)^Dest\s*:\s*(.+?)\s*$")
-_MM01_CNEE_RE = re.compile(r"CNEE\s*:\s*(.+?)\s+CLOSING\s*:")
-_MM01_VESSEL_RE = re.compile(r"VSL/VOY/LINE\s*:\s*(.+?)\s+Sales\s*:")
-_MM01_CBM_RE = re.compile(r"\(CBM\)\s*:\s*([\d.,]+)")
-_MM01_CNTR_LINE_RE = re.compile(r"(?m)^CNTR NO\s*:\s*(.+?)\s*$")
-_MM01_ITEM_BLOCK_RE = re.compile(
+_MM02_DATE_RE = re.compile(r"(?m)^DATE\s*:\s*(\d{1,2})/(\d{1,2})/(\d{4})\s*$")
+_MM02_SO_RE = re.compile(r"S/O#\s*:\s*(\S+)")
+_MM02_FILE_NO_RE = re.compile(r"FILE NO\s*:\s*(\S+)")
+_MM02_HBL_RE = re.compile(r"HB/L\s*:\s*(\S+)")
+_MM02_ONBOARD_RE = re.compile(r"ON BOARD\s*:\s*([A-Z]{3})\.?\s*(\d{1,2})\s*,\s*(\d{4})")
+_MM02_POL_RE = re.compile(r"(?m)^POL\s*:\s*(.+?)\s*$")
+_MM02_DEST_RE = re.compile(r"(?m)^Dest\s*:\s*(.+?)\s*$")
+_MM02_CNEE_RE = re.compile(r"CNEE\s*:\s*(.+?)\s+CLOSING\s*:")
+_MM02_VESSEL_RE = re.compile(r"VSL/VOY/LINE\s*:\s*(.+?)\s+Sales\s*:")
+_MM02_CBM_RE = re.compile(r"\(CBM\)\s*:\s*([\d.,]+)")
+_MM02_CNTR_LINE_RE = re.compile(r"(?m)^CNTR NO\s*:\s*(.+?)\s*$")
+_MM02_ITEM_BLOCK_RE = re.compile(
     r"(?s)ITEM\s+NAME\s+QUANTITY\s+UNIT\s+PRICE\s+AMT\s+PAYER\s+PREPAID\s+AMT\s*\n"
     r"(.*?)\n\s*(?:US\$|TOTAL:|Remark)")
 
 
-def _mm01_containers(text: str):
+def _mm02_containers(text: str):
     """CNTR NO 那一行，可能多個櫃用逗號連接；回傳 [(櫃號, 櫃型), ...]。"""
-    m = _MM01_CNTR_LINE_RE.search(text)
+    m = _MM02_CNTR_LINE_RE.search(text)
     if not m:
         return []
     out = []
@@ -112,7 +117,7 @@ def _mm01_containers(text: str):
     return out
 
 
-def _mm01_volume(containers, cbm: Optional[str]) -> Optional[str]:
+def _mm02_volume(containers, cbm: Optional[str]) -> Optional[str]:
     """「CNTR NO 的櫃型 + CBM」統一寫法 (使用者修改說明指定)：
     「1 x 20'GP / 2.918 CBM」。同一張帳單只有一種櫃型 (目前樣本都如此)，
     用第 1 個櫃型、全部櫃子的數量。"""
@@ -121,21 +126,21 @@ def _mm01_volume(containers, cbm: Optional[str]) -> Optional[str]:
     return f"{len(containers)} x {containers[0][1]} / {cbm} CBM"
 
 
-def _mm01_items(text: str) -> List[Dict]:
-    """逐行比對 _MM01_ITEM_RE；比對不到、前面已經有品項的行，視為品名續行，
+def _mm02_items(text: str) -> List[Dict]:
+    """逐行比對 _MM02_ITEM_RE；比對不到、前面已經有品項的行，視為品名續行，
     接回前一筆的 description (例如「POL Documentation Fee」+「(DOC)」->
     「POL Documentation Fee (DOC)」)。"""
-    block_m = _MM01_ITEM_BLOCK_RE.search(text)
+    block_m = _MM02_ITEM_BLOCK_RE.search(text)
     block = block_m.group(1) if block_m else ""
     items: List[Dict] = []
     for line in block.splitlines():
         line = line.strip()
         if not line:
             continue
-        m = _MM01_ITEM_RE.match(line)
+        m = _MM02_ITEM_RE.match(line)
         if m:
             cur = m.group("cur").upper()
-            amount = _mm01_num(m.group("amt")) if cur in ("USD", "US$") else _mm01_num(m.group("term"))
+            amount = _mm02_num(m.group("amt")) if cur in ("USD", "US$") else _mm02_num(m.group("term"))
             items.append({
                 "description": m.group("desc").strip(),
                 "amount": amount,
@@ -146,15 +151,15 @@ def _mm01_items(text: str) -> List[Dict]:
     return items
 
 
-def _mm01_total(text: str) -> Optional[float]:
+def _mm02_total(text: str) -> Optional[float]:
     """明細表下方獨立一行的合計：一般是「US$ x,xxx.xx」；少數帳單 (結算幣別是
     新台幣) 寫成「TOTAL: US$ x,xxx.xx NT$ x,xxx」(SZXRGN26050014/020)，取
     US$ 那個數字。跟品項同一行的 US$ 不算，那些後面還有 PAYER 等其他文字。"""
     m = re.search(r"(?m)^\s*(?:TOTAL:\s*)?US\$\s*([\d,]+\.\d{2})(?:\s+NT\$\s*[\d,]+)?\s*$", text)
-    return _mm01_num(m.group(1)) if m else None
+    return _mm02_num(m.group(1)) if m else None
 
 
-def _mm01_annot_lines(annots) -> List[str]:
+def _mm02_annot_lines(annots) -> List[str]:
     """同一視覺列的 PDF 批注 (FreeText annotation，preparer 在 Acrobat 加的
     額外一行) 依座標還原成一行文字。少數帳單範本列數不夠，preparer 直接用
     批注補一列費用 (例如 "EXW/LOCAL HANDING")，甚至補合計列，而不是在
@@ -180,47 +185,47 @@ def _mm01_annot_lines(annots) -> List[str]:
     return lines
 
 
-def _mm01_insert_annot_lines(text: str, lines: List[str]) -> str:
+def _mm02_insert_annot_lines(text: str, lines: List[str]) -> str:
     """批注還原的行插在既有「結算合計列」或「Remark」之前 (兩者較早出現的
-    那個)，這樣才會落在 _MM01_ITEM_BLOCK_RE 擷取的範圍內，當成一般品項列
+    那個)，這樣才會落在 _MM02_ITEM_BLOCK_RE 擷取的範圍內，當成一般品項列
     (或合計列) 處理。"""
     stop_m = re.search(r"(?m)^\s*(?:US\$|TOTAL:|Remark)", text)
     pos = stop_m.start() if stop_m else len(text)
     return text[:pos] + "\n".join(lines) + "\n" + text[pos:]
 
 
-def _mm01_page_text(pdf_path: str) -> List[str]:
+def _mm02_page_text(pdf_path: str) -> List[str]:
     from extract_utils_streamlit import extract_pages_from_pdf
     pages = list(extract_pages_from_pdf(pdf_path))
     try:
         import pdfplumber
         with pdfplumber.open(pdf_path) as pdf:
-            annot_lines = [_mm01_annot_lines(p.annots or []) for p in pdf.pages]
+            annot_lines = [_mm02_annot_lines(p.annots or []) for p in pdf.pages]
     except Exception:
         return pages
-    return [_mm01_insert_annot_lines(text, lines) if lines and text else text
+    return [_mm02_insert_annot_lines(text, lines) if lines and text else text
             for text, lines in zip(pages, annot_lines)]
 
 
-def parse_mm01(text: str) -> Dict:
-    date_m = _MM01_DATE_RE.search(text)
-    so_m = _MM01_SO_RE.search(text)
-    file_no_m = _MM01_FILE_NO_RE.search(text)
-    hbl_m = _MM01_HBL_RE.search(text)
-    onboard_m = _MM01_ONBOARD_RE.search(text)
-    pol_m = _MM01_POL_RE.search(text)
-    dest_m = _MM01_DEST_RE.search(text)
-    cnee_m = _MM01_CNEE_RE.search(text)
-    vessel_m = _MM01_VESSEL_RE.search(text)
-    cbm_m = _MM01_CBM_RE.search(text)
-    containers = _mm01_containers(text)
-    cbm = _mm01_trim(cbm_m.group(1).replace(",", "")) if cbm_m else None
+def parse_mm02(text: str) -> Dict:
+    date_m = _MM02_DATE_RE.search(text)
+    so_m = _MM02_SO_RE.search(text)
+    file_no_m = _MM02_FILE_NO_RE.search(text)
+    hbl_m = _MM02_HBL_RE.search(text)
+    onboard_m = _MM02_ONBOARD_RE.search(text)
+    pol_m = _MM02_POL_RE.search(text)
+    dest_m = _MM02_DEST_RE.search(text)
+    cnee_m = _MM02_CNEE_RE.search(text)
+    vessel_m = _MM02_VESSEL_RE.search(text)
+    cbm_m = _MM02_CBM_RE.search(text)
+    containers = _mm02_containers(text)
+    cbm = _mm02_trim(cbm_m.group(1).replace(",", "")) if cbm_m else None
 
     header = {
         "invoice_no": file_no_m.group(1) if file_no_m else None,
         "invoice_date": (_format_date_en(date_m.group(2), date_m.group(1), date_m.group(3))
                          if date_m else None),
-        "supplier": _MM01_SUPPLIER,
+        "supplier": _MM02_SUPPLIER,
         "consignee": cnee_m.group(1).strip() if cnee_m else None,
         "order_no": so_m.group(1) if so_m else None,
         "arrive_date": "N/A",
@@ -230,26 +235,26 @@ def parse_mm01(text: str) -> Dict:
         "mbl_no": "N/A",
         "port_of_loading": pol_m.group(1).strip() if pol_m else None,
         "port_of_discharge": dest_m.group(1).strip() if dest_m else None,
-        "volume": _mm01_volume(containers, cbm),
+        "volume": _mm02_volume(containers, cbm),
         "vessel": vessel_m.group(1).strip() if vessel_m else None,
         "container_no": ", ".join(no for no, _ in containers) if containers else None,
         "shipper": "N/A",
     }
-    items = _mm01_items(text) or [{}]
+    items = _mm02_items(text) or [{}]
     return {"header": {}, "items": [{**header, **it} for it in items]}
 
 
 register_supplier(
-    "MM01", _MM01_SUPPLIER,
-    detect_mm01, parse_mm01,
-    extract_total=_mm01_total,
-    page_text=_mm01_page_text,
+    "MM02", _MM02_SUPPLIER,
+    detect_mm02, parse_mm02,
+    extract_total=_mm02_total,
+    page_text=_mm02_page_text,
 )
 
 
 # ===========================================================================
-# 供應商 MM02：DSV Air & Sea (Myanmar) Limited 的 "INVOICE"，依幣別分成
-# MM02_USD (美金) / MM02_MMK (緬甸幣) 兩個供應商代號，共用同一套
+# 供應商 MM08：DSV Air & Sea (Myanmar) Limited 的 "INVOICE"，依幣別分成
+# MM08_USD (美金) / MM08_MMK (緬甸幣) 兩個供應商代號，共用同一套
 # detect/parse (使用者修改說明指定：版面相同，只依幣別分代號)
 # ===========================================================================
 #
@@ -269,32 +274,32 @@ register_supplier(
 # DUE DATE、TERMS、CONSOL NUMBER、PRINTED BY、GOODS DESCRIPTION、WEIGHT、
 # CHARGEABLE、PACKAGES、CO2、銀行資料。ULTIMATE CONSIGNEE (Adidas等) 不填。
 
-_MM02_SUPPLIER = "DSV Air & Sea (Myanmar) Limited"
+_MM08_SUPPLIER = "DSV Air & Sea (Myanmar) Limited"
 
 
-def _mm02_detect_base(text: str) -> bool:
+def _mm08_detect_base(text: str) -> bool:
     upper = text.upper()
     return "DSV AIR & SEA (MYANMAR) LIMITED (MM1)" in upper and bool(
         re.search(r"INVOICE\s+MM\d+\s+(?:ORIGINAL|EMAIL COPY)", upper))
 
 
-def detect_mm02_usd(text: str) -> bool:
+def detect_mm08_usd(text: str) -> bool:
     upper = text.upper()
-    return _mm02_detect_base(text) and ("CHARGES IN USD" in upper or "TOTAL USD" in upper)
+    return _mm08_detect_base(text) and ("CHARGES IN USD" in upper or "TOTAL USD" in upper)
 
 
-def detect_mm02_mmk(text: str) -> bool:
+def detect_mm08_mmk(text: str) -> bool:
     upper = text.upper()
-    return _mm02_detect_base(text) and ("CHARGES IN MMK" in upper or "TOTAL MMK" in upper)
+    return _mm08_detect_base(text) and ("CHARGES IN MMK" in upper or "TOTAL MMK" in upper)
 
 
-def _mm02_invoice_page(text: str) -> bool:
+def _mm08_invoice_page(text: str) -> bool:
     """只留ORIGINAL頁，EMAIL COPY (內容完全相同) 當附件不擷取。"""
     upper = text.upper()
     return "ORIGINAL" in upper and "EMAIL COPY" not in upper
 
 
-def _mm02_num(value) -> Optional[float]:
+def _mm08_num(value) -> Optional[float]:
     if value is None:
         return None
     try:
@@ -303,64 +308,64 @@ def _mm02_num(value) -> Optional[float]:
         return None
 
 
-_MM02_INVOICE_NO_RE = re.compile(r"INVOICE\s+(MM\d+)\s+ORIGINAL")
-_MM02_DATE_LINE_RE = re.compile(
+_MM08_INVOICE_NO_RE = re.compile(r"INVOICE\s+(MM\d+)\s+ORIGINAL")
+_MM08_DATE_LINE_RE = re.compile(
     r"(?m)^(?P<consignee>.+?)\s+INVOICE DATE(?P<date>\d{1,2}-[A-Za-z]{3}-\d{2})\s*$")
-_MM02_ORDER_RE = re.compile(
+_MM08_ORDER_RE = re.compile(
     r"(?s)ORDER NUMBERS / OWNER'S REFERENCE\s*\n(?P<order>.*?)\s*GOODS DESCRIPTION")
-_MM02_ONBOARD_RE = re.compile(
+_MM08_ONBOARD_RE = re.compile(
     r"SHIPPED ON BOARD DATE\s*:?\s*(?P<day>\d{1,2})\s+(?P<mon>[A-Za-z]{3})\s+(?P<year>\d{4})")
-_MM02_VOLUME_RE = re.compile(r"[\d,.]+\s*KG\s+(?P<vol>[\d,.]+)\s*M3")
-_MM02_ROUTE_FULL_RE = re.compile(
+_MM08_VOLUME_RE = re.compile(r"[\d,.]+\s*KG\s+(?P<vol>[\d,.]+)\s*M3")
+_MM08_ROUTE_FULL_RE = re.compile(
     r"(?m)^[A-Z]{4,5}\s*=\s*(?P<pol>.+?)\s+(?P<etd>\d{1,2}-[A-Za-z]{3}-\d{2})\s+"
     r"[A-Z]{4,5}\s*=\s*(?P<pod>.+?)\s+(?P<eta>\d{1,2}-[A-Za-z]{3}-\d{2})\s*$")
-_MM02_ROUTE_PARTIAL_RE = re.compile(
+_MM08_ROUTE_PARTIAL_RE = re.compile(
     r"(?m)^[A-Z]{4,5}\s*=\s*(?P<pol>.+?)\s+(?P<etd>\d{1,2}-[A-Za-z]{3}-\d{2})\s+"
     r"(?P<eta>\d{1,2}-[A-Za-z]{3}-\d{2})\s*$")
-_MM02_CONTAINERS_RE = re.compile(r"(?s)CONTAINERS\s*\n(?P<block>.*?)\n(?:Total CO|$)")
-_MM02_SHIPPING_RE = re.compile(r"OCEAN BILL OF LADING\s+HOUSE BILL OF LADING\s*\n(?P<line>[^\n]*)")
-_MM02_VESSEL_BL_RE = re.compile(
+_MM08_CONTAINERS_RE = re.compile(r"(?s)CONTAINERS\s*\n(?P<block>.*?)\n(?:Total CO|$)")
+_MM08_SHIPPING_RE = re.compile(r"OCEAN BILL OF LADING\s+HOUSE BILL OF LADING\s*\n(?P<line>[^\n]*)")
+_MM08_VESSEL_BL_RE = re.compile(
     r"^(?P<vessel>.+\s/\s.+\s/\s\d+)\s+(?P<mbl>[A-Z0-9]+)\s+(?P<bl>[A-Z0-9]+)$")
-_MM02_BL_ONLY_RE = re.compile(r"^[A-Z0-9]+$")
-_MM02_SHIPPER_RE = re.compile(
+_MM08_BL_ONLY_RE = re.compile(r"^[A-Z0-9]+$")
+_MM08_SHIPPER_RE = re.compile(
     r"(?:ULTIMATE SHIPPER ULTIMATE CONSIGNEE|SHIPPER CONSIGNEE)\s*\n"
     r"(?P<shipper>.+?O/B IDEA \(MCO\) LTD)")
-_MM02_ITEM_BLOCK_RE = re.compile(
+_MM08_ITEM_BLOCK_RE = re.compile(
     r"(?s)DESCRIPTION\s+CMT IN (?:USD|MMK)\s+CHARGES IN (?:USD|MMK)\s*\n(?P<block>.*?)\nTOTAL CHARGES")
-_MM02_ITEM_LINE_RE = re.compile(
+_MM08_ITEM_LINE_RE = re.compile(
     r"^(?P<desc>.*?)\s+(?P<vat>\d+(?:\.\d+)?%=[\d.]+|Zero Rated)\s+(?P<amt>[\d,]+\.\d{2})$")
 
 
-def _mm02_route(text: str):
+def _mm08_route(text: str):
     """ORIGIN/ETD/DESTINATION/ETA 這一列，回傳 (啟運港, ETD原文, 目的港, ETA原文)；
     目的港整欄空白時 (MMK 常見) 只有ETD/ETA兩個日期，目的港回傳None。"""
-    m = _MM02_ROUTE_FULL_RE.search(text)
+    m = _MM08_ROUTE_FULL_RE.search(text)
     if m:
         return m.group("pol").strip(), m.group("etd"), m.group("pod").strip(), m.group("eta")
-    m = _MM02_ROUTE_PARTIAL_RE.search(text)
+    m = _MM08_ROUTE_PARTIAL_RE.search(text)
     if m:
         return m.group("pol").strip(), m.group("etd"), None, m.group("eta")
     return None, None, None, None
 
 
-def _mm02_shipping(text: str):
+def _mm08_shipping(text: str):
     """VESSEL / VOYAGE / IMO(LLOYDS) + OCEAN BILL OF LADING + HOUSE BILL OF LADING
     三欄merge成一行；MMK帳單常沒有VESSEL欄，資料行只剩單一個單號，算HOUSE BILL
     (B/L NO.)，MBL NO.跟Vessel都回傳None。"""
-    m = _MM02_SHIPPING_RE.search(text)
+    m = _MM08_SHIPPING_RE.search(text)
     if not m:
         return None, None, None
     line = m.group("line").strip()
-    full = _MM02_VESSEL_BL_RE.match(line)
+    full = _MM08_VESSEL_BL_RE.match(line)
     if full:
         return full.group("vessel").strip(), full.group("mbl"), full.group("bl")
-    if line and _MM02_BL_ONLY_RE.match(line):
+    if line and _MM08_BL_ONLY_RE.match(line):
         return None, None, line
     return None, None, None
 
 
-def _mm02_containers(text: str) -> Optional[str]:
-    m = _MM02_CONTAINERS_RE.search(text)
+def _mm08_containers(text: str) -> Optional[str]:
+    m = _MM08_CONTAINERS_RE.search(text)
     if not m:
         return None
     codes = []
@@ -372,17 +377,17 @@ def _mm02_containers(text: str) -> Optional[str]:
     return ", ".join(codes) if codes else None
 
 
-def _mm02_vat(raw: str) -> float:
+def _mm08_vat(raw: str) -> float:
     if raw.strip().upper() == "ZERO RATED":
         return 0.0
     m = re.search(r"=([\d.]+)$", raw)
-    return _mm02_num(m.group(1)) or 0.0 if m else 0.0
+    return _mm08_num(m.group(1)) or 0.0 if m else 0.0
 
 
-def _mm02_items(text: str) -> List[Dict]:
+def _mm08_items(text: str) -> List[Dict]:
     """CHARGES表格逐行比對；描述換行時 (例如 MMK單品項帳單常見) 接回前一筆
     description，不是另開一筆。"""
-    block_m = _MM02_ITEM_BLOCK_RE.search(text)
+    block_m = _MM08_ITEM_BLOCK_RE.search(text)
     if not block_m:
         return []
     items: List[Dict] = []
@@ -390,38 +395,38 @@ def _mm02_items(text: str) -> List[Dict]:
         line = line.strip()
         if not line:
             continue
-        m = _MM02_ITEM_LINE_RE.match(line)
+        m = _MM08_ITEM_LINE_RE.match(line)
         if m:
             items.append({
                 "description": m.group("desc").strip(),
-                "amount": _mm02_num(m.group("amt")),
-                "vat": _mm02_vat(m.group("vat")),
+                "amount": _mm08_num(m.group("amt")),
+                "vat": _mm08_vat(m.group("vat")),
             })
         elif items:
             items[-1]["description"] = f"{items[-1]['description']} {line}".strip()
     return items
 
 
-def _mm02_total(text: str) -> Optional[float]:
+def _mm08_total(text: str) -> Optional[float]:
     m = re.search(r"SUBTOTAL\s+([\d,]+\.\d{2})", text)
-    return _mm02_num(m.group(1)) if m else None
+    return _mm08_num(m.group(1)) if m else None
 
 
-def _mm02_grand_total(text: str) -> Optional[float]:
+def _mm08_grand_total(text: str) -> Optional[float]:
     m = re.search(r"TOTAL\s+(?:USD|MMK)\s+([\d,]+\.\d{2})", text)
-    return _mm02_num(m.group(1)) if m else None
+    return _mm08_num(m.group(1)) if m else None
 
 
-def parse_mm02(text: str) -> Dict:
-    inv_no_m = _MM02_INVOICE_NO_RE.search(text)
-    date_m = _MM02_DATE_LINE_RE.search(text)
-    order_m = _MM02_ORDER_RE.search(text)
-    pol, etd_raw, pod, eta_raw = _mm02_route(text)
-    onboard_m = _MM02_ONBOARD_RE.search(text)
-    vessel, mbl_no, bl_no = _mm02_shipping(text)
-    vol_m = _MM02_VOLUME_RE.search(text)
-    containers = _mm02_containers(text)
-    shipper_m = _MM02_SHIPPER_RE.search(text)
+def parse_mm08(text: str) -> Dict:
+    inv_no_m = _MM08_INVOICE_NO_RE.search(text)
+    date_m = _MM08_DATE_LINE_RE.search(text)
+    order_m = _MM08_ORDER_RE.search(text)
+    pol, etd_raw, pod, eta_raw = _mm08_route(text)
+    onboard_m = _MM08_ONBOARD_RE.search(text)
+    vessel, mbl_no, bl_no = _mm08_shipping(text)
+    vol_m = _MM08_VOLUME_RE.search(text)
+    containers = _mm08_containers(text)
+    shipper_m = _MM08_SHIPPER_RE.search(text)
 
     order_no = order_m.group("order").strip() if order_m else ""
 
@@ -432,7 +437,7 @@ def parse_mm02(text: str) -> Dict:
     header = {
         "invoice_no": inv_no_m.group(1) if inv_no_m else None,
         "invoice_date": _dsv_parse_date(date_m.group("date")) if date_m else None,
-        "supplier": _MM02_SUPPLIER,
+        "supplier": _MM08_SUPPLIER,
         "consignee": date_m.group("consignee").strip() if date_m else None,
         "order_no": order_no or "N/A",
         "arrive_date": _dsv_parse_date(eta_raw) if eta_raw else None,
@@ -446,23 +451,23 @@ def parse_mm02(text: str) -> Dict:
         "container_no": containers or "N/A",
         "shipper": shipper_m.group("shipper").strip() if shipper_m else None,
     }
-    items = _mm02_items(text) or [{}]
+    items = _mm08_items(text) or [{}]
     return {"header": {}, "items": [{**header, **it} for it in items]}
 
 
 register_supplier(
-    "MM02_USD", _MM02_SUPPLIER,
-    detect_mm02_usd, parse_mm02,
-    extract_total=_mm02_total,
-    extract_grand_total=_mm02_grand_total,
-    invoice_page=_mm02_invoice_page,
+    "MM08_USD", _MM08_SUPPLIER,
+    detect_mm08_usd, parse_mm08,
+    extract_total=_mm08_total,
+    extract_grand_total=_mm08_grand_total,
+    invoice_page=_mm08_invoice_page,
 )
 register_supplier(
-    "MM02_MMK", _MM02_SUPPLIER,
-    detect_mm02_mmk, parse_mm02,
-    extract_total=_mm02_total,
-    extract_grand_total=_mm02_grand_total,
-    invoice_page=_mm02_invoice_page,
+    "MM08_MMK", _MM08_SUPPLIER,
+    detect_mm08_mmk, parse_mm08,
+    extract_total=_mm08_total,
+    extract_grand_total=_mm08_grand_total,
+    invoice_page=_mm08_invoice_page,
 )
 
 
@@ -631,25 +636,25 @@ register_supplier(
 
 
 # ===========================================================================
-# 供應商 MM04：Kuehne + Nagel Limited Myanmar (KN) 的 "SALES INVOICE"，
+# 供應商 MM06：Kuehne + Nagel Limited Myanmar (KN) 的 "SALES INVOICE"，
 # MMK 計價 (2026-12-18 建立)
 # ===========================================================================
 #
 # 版面：可編輯 PDF (有文字層，1 頁)。帳單上沒有印公司全名「Kuehne + Nagel
-# Limited Myanmar」，detect_mm04() 用多個特徵組合判斷 (KN 專用欄位至少符合
+# Limited Myanmar」，detect_mm06() 用多個特徵組合判斷 (KN 專用欄位至少符合
 # 2 項、緬甸分公司特徵至少符合 2 項，見使用者修改說明)；SUPPLIER 固定填
-# _MM04_SUPPLIER (使用者指定)。detect_fn 只吃頁面文字、沒有檔名，所以修改
+# _MM06_SUPPLIER (使用者指定)。detect_fn 只吃頁面文字、沒有檔名，所以修改
 # 說明裡「檔名含 XXX」那兩項特徵這裡用不到，但不影響兩組都能湊到 2 項。
 #
 # ⚠️ suppliers_indonesia_streamlit.py 的 detect_kuehne_nagel() (供應商代號
-# "KN") 只憑文字裡同時出現 "KUEHNE" 和 "NAGEL" 就判定，而 MM04 帳單裡
+# "KN") 只憑文字裡同時出現 "KUEHNE" 和 "NAGEL" 就判定，而 MM06 帳單裡
 # IMPORT OFFICE/NOTIFY 欄位本來就印著 "KUEHNE + NAGEL S. A." 字樣，兩個字都
 # 會命中；suppliers_indonesia_streamlit.py 先於本檔案註冊，所以已經在
 # detect_kuehne_nagel() 加了緬甸 (RGN 發票號 + MMK 幣別) 排除，不要拿掉。
 #
 # 浮水印：頁面中間直排 "ORIGINAL" 字母 (L/A/N/I/G/I/R/O) 穿插在各行之間，
 # 甚至插在費用列中間 (例如 "FCR FEE N 57.97 USD..."、"CFS CHARGE (EXPORT)
-# I 576.64 USD...")。_MM04_ITEM_RE 容許費用金額前面多一個大寫字母；單獨
+# I 576.64 USD...")。_MM06_ITEM_RE 容許費用金額前面多一個大寫字母；單獨
 # 一個字母的行本身不符合任何擷取 regex 的結構，不用額外濾掉。
 #
 # CONSIGNEE／SHIPPER：都等於 "INVOICE TO" 第 1 行 (本案例的緬甸出口工廠，
@@ -660,9 +665,9 @@ register_supplier(
 # S.A. MYANMAR POU CHEN CO.,LTD")，右欄 (SHIPPER) 的值在 3 份樣本裡都剛好
 # 跟 "INVOICE TO" 的值完全相同，不用另外切欄位。
 #
-# Volume：沿用同檔案 MM02/MM03 的寫法，直接輸出 "數字 M3" (不走
+# Volume：沿用同檔案 MM08/MM03 的寫法，直接輸出 "數字 M3" (不走
 # suppliers_common_streamlit._fmt_volume()，那支函式是給 LCL 用的 "CBM"
-# 單位，跟這裡帳單上印的 "VOL" 單位 M3 不同)；數字照 _mm01_trim 的方式去掉
+# 單位，跟這裡帳單上印的 "VOL" 單位 M3 不同)；數字照 _mm02_trim 的方式去掉
 # 多餘的小數尾數 0 ("16.570" -> "16.57"、"19.344" 不變)。
 #
 # VAT：整張帳單只有一列稅金 (CLAUDE.md VAT 分類第 2 種)：建一個獨立品項
@@ -678,36 +683,36 @@ register_supplier(
 # GOODS 裡找不到 PO/P.O./ORDER NO. 字樣時填 N/A (目前樣本都是
 # "AS PER ATTACHED" -> N/A)。MBL NO.、Container no. 固定 N/A (修改說明指定)。
 
-_MM04_SUPPLIER = "Kuehne + Nagel Limited Myanmar"
+_MM06_SUPPLIER = "Kuehne + Nagel Limited Myanmar"
 
-_MM04_INV_RE = re.compile(
+_MM06_INV_RE = re.compile(
     r"INVOICE NO\.\s*/\s*DATE\s+(?P<no>\S+)\s+(?P<d>\d{1,2})\.(?P<m>\d{1,2})\.(?P<y>\d{4})")
-_MM04_CONSIGNEE_RE = re.compile(r"(?m)^INVOICE TO\s*\n\s*(?P<name>.+?)\s*$")
-_MM04_BL_RE = re.compile(r"KN TRACKING NO\.\s*(?P<no>[\d ]+)")
-_MM04_VESSEL_RE = re.compile(
+_MM06_CONSIGNEE_RE = re.compile(r"(?m)^INVOICE TO\s*\n\s*(?P<name>.+?)\s*$")
+_MM06_BL_RE = re.compile(r"KN TRACKING NO\.\s*(?P<no>[\d ]+)")
+_MM06_VESSEL_RE = re.compile(
     r"(?m)VESSEL NAME\s+VOYAGE\s*\n\s*:\s*(?P<vessel>.+?)\s*:\s*(?P<voy>\S+)\s*$")
-_MM04_POL_RE = re.compile(
+_MM06_POL_RE = re.compile(
     r"(?m)P\.\s*OF LOADING\s+ETD/ATD\s*\n\s*:\s*(?P<pol>.+?)\s*:\s*"
     r"(?P<d>\d{1,2})\.(?P<m>\d{1,2})\.(?P<y>\d{4})\s*$")
-_MM04_POD_RE = re.compile(
+_MM06_POD_RE = re.compile(
     r"(?m)P\.\s*OF DISCHARGE\s+ETA/ATA\s*\n\s*:\s*(?P<pod>.+?)\s*:\s*"
     r"(?P<d>\d{1,2})\.(?P<m>\d{1,2})\.(?P<y>\d{4})\s*$")
-_MM04_CARGO_RE = re.compile(
+_MM06_CARGO_RE = re.compile(
     r"DESCRIPTION OF GOODS\s+WGHT\s+VOL\s*\n\s*\d+\s+\S+\s+(?P<desc>.+?)\s+"
     r"(?P<wght>[\d,.]+)\s+(?P<vol>[\d,.]+)\s*\n")
-_MM04_ORDER_RE = re.compile(r"(?:P\.?\s*O\.?|ORDER\s*NO\.?)\s*[:#]?\s*(\S+)", re.IGNORECASE)
+_MM06_ORDER_RE = re.compile(r"(?:P\.?\s*O\.?|ORDER\s*NO\.?)\s*[:#]?\s*(\S+)", re.IGNORECASE)
 # 費用列："FCR FEE N 57.97 USD 194,553.12 1"：描述、(可能插入的浮水印字母)、
 # 美金原幣、USD、MMK金額、稅別代碼 (0=0%／1=5%)。浮水印字母在美金數字前後
 # 都可能出現 (兩個 (?:[A-Z]\s+)? 分別容許)，描述本身不包含它 (靠 \s+ 分隔、
 # 配合非貪婪比對自然切開)。
-_MM04_ITEM_RE = re.compile(
+_MM06_ITEM_RE = re.compile(
     r"^(?P<desc>[A-Z][A-Za-z0-9() ./-]*?)\s+(?:[A-Z]\s+)?[\d.,]+\s*(?:[A-Z]\s+)?USD\s+"
     r"(?P<amt>[\d,]+\.\d{2})\s+(?P<tax>[01])\s*$", re.MULTILINE)
-_MM04_SUBTOTAL_RE = re.compile(r"SUBTOTAL\s+MMK\s+(?P<net>[\d,]+\.\d{2})\s+(?P<vat>[\d,]+\.\d{2})")
-_MM04_GRAND_TOTAL_RE = re.compile(r"INVOICE TOTAL\s+MMK\s+(?P<total>[\d,]+\.\d{2})")
+_MM06_SUBTOTAL_RE = re.compile(r"SUBTOTAL\s+MMK\s+(?P<net>[\d,]+\.\d{2})\s+(?P<vat>[\d,]+\.\d{2})")
+_MM06_GRAND_TOTAL_RE = re.compile(r"INVOICE TOTAL\s+MMK\s+(?P<total>[\d,]+\.\d{2})")
 
 
-def detect_mm04(text: str) -> bool:
+def detect_mm06(text: str) -> bool:
     upper = text.upper()
     kn_hits = 0
     if "KN TRACKING NO." in upper:
@@ -733,7 +738,7 @@ def detect_mm04(text: str) -> bool:
     return mm_hits >= 2
 
 
-def _mm04_num(value: Optional[str]):
+def _mm06_num(value: Optional[str]):
     if not value:
         return None
     try:
@@ -742,53 +747,53 @@ def _mm04_num(value: Optional[str]):
         return None
 
 
-def _mm04_trim(value: Optional[str]) -> Optional[str]:
+def _mm06_trim(value: Optional[str]) -> Optional[str]:
     """VOL 數字去掉多餘的小數尾數 0 ('16.570' -> '16.57'、'19.344' 不變)。"""
-    num = _mm04_num(value)
+    num = _mm06_num(value)
     return f"{num:g}" if num is not None else None
 
 
-def _mm04_order_no(desc: Optional[str]) -> str:
-    m = _MM04_ORDER_RE.search(desc) if desc else None
+def _mm06_order_no(desc: Optional[str]) -> str:
+    m = _MM06_ORDER_RE.search(desc) if desc else None
     return m.group(1) if m else "N/A"
 
 
-def _mm04_items(text: str) -> List[Dict]:
+def _mm06_items(text: str) -> List[Dict]:
     items: List[Dict] = []
-    for m in _MM04_ITEM_RE.finditer(text):
+    for m in _MM06_ITEM_RE.finditer(text):
         items.append({
             "description": m.group("desc").strip(),
-            "amount": _mm04_num(m.group("amt")),
+            "amount": _mm06_num(m.group("amt")),
             "vat": None,
         })
-    subtotal_m = _MM04_SUBTOTAL_RE.search(text)
+    subtotal_m = _MM06_SUBTOTAL_RE.search(text)
     if subtotal_m:
         items.append({
             "description": "VAT 5%",
             "amount": None,
-            "vat": _mm04_num(subtotal_m.group("vat")),
+            "vat": _mm06_num(subtotal_m.group("vat")),
         })
     return items
 
 
-def _mm04_total(text: str) -> Optional[float]:
-    m = _MM04_SUBTOTAL_RE.search(text)
-    return _mm04_num(m.group("net")) if m else None
+def _mm06_total(text: str) -> Optional[float]:
+    m = _MM06_SUBTOTAL_RE.search(text)
+    return _mm06_num(m.group("net")) if m else None
 
 
-def _mm04_grand_total(text: str) -> Optional[float]:
-    m = _MM04_GRAND_TOTAL_RE.search(text)
-    return _mm04_num(m.group("total")) if m else None
+def _mm06_grand_total(text: str) -> Optional[float]:
+    m = _MM06_GRAND_TOTAL_RE.search(text)
+    return _mm06_num(m.group("total")) if m else None
 
 
-def parse_mm04(text: str) -> Dict:
-    inv_m = _MM04_INV_RE.search(text)
-    consignee_m = _MM04_CONSIGNEE_RE.search(text)
-    bl_m = _MM04_BL_RE.search(text)
-    vessel_m = _MM04_VESSEL_RE.search(text)
-    pol_m = _MM04_POL_RE.search(text)
-    pod_m = _MM04_POD_RE.search(text)
-    cargo_m = _MM04_CARGO_RE.search(text)
+def parse_mm06(text: str) -> Dict:
+    inv_m = _MM06_INV_RE.search(text)
+    consignee_m = _MM06_CONSIGNEE_RE.search(text)
+    bl_m = _MM06_BL_RE.search(text)
+    vessel_m = _MM06_VESSEL_RE.search(text)
+    pol_m = _MM06_POL_RE.search(text)
+    pod_m = _MM06_POD_RE.search(text)
+    cargo_m = _MM06_CARGO_RE.search(text)
 
     consignee = consignee_m.group("name").strip() if consignee_m else None
 
@@ -796,9 +801,9 @@ def parse_mm04(text: str) -> Dict:
         "invoice_no": inv_m.group("no") if inv_m else None,
         "invoice_date": (_format_date_en(inv_m.group("d"), inv_m.group("m"), inv_m.group("y"))
                          if inv_m else None),
-        "supplier": _MM04_SUPPLIER,
+        "supplier": _MM06_SUPPLIER,
         "consignee": consignee,
-        "order_no": _mm04_order_no(cargo_m.group("desc") if cargo_m else None),
+        "order_no": _mm06_order_no(cargo_m.group("desc") if cargo_m else None),
         "arrive_date": (_format_date_en(pod_m.group("d"), pod_m.group("m"), pod_m.group("y"))
                          if pod_m else None),
         "onboard_date": (_format_date_en(pol_m.group("d"), pol_m.group("m"), pol_m.group("y"))
@@ -807,19 +812,19 @@ def parse_mm04(text: str) -> Dict:
         "mbl_no": "N/A",
         "port_of_loading": pol_m.group("pol").strip() if pol_m else None,
         "port_of_discharge": pod_m.group("pod").strip() if pod_m else None,
-        "volume": f"{_mm04_trim(cargo_m.group('vol'))} M3" if cargo_m else "N/A",
+        "volume": f"{_mm06_trim(cargo_m.group('vol'))} M3" if cargo_m else "N/A",
         "vessel": (f"{vessel_m.group('vessel').strip()} / {vessel_m.group('voy')}"
                    if vessel_m else None),
         "container_no": "N/A",
         "shipper": consignee,
     }
-    items = _mm04_items(text) or [{}]
+    items = _mm06_items(text) or [{}]
     return {"header": {}, "items": [{**header, **it} for it in items]}
 
 
 register_supplier(
-    "MM04", _MM04_SUPPLIER,
-    detect_mm04, parse_mm04,
-    extract_total=_mm04_total,
-    extract_grand_total=_mm04_grand_total,
+    "MM06", _MM06_SUPPLIER,
+    detect_mm06, parse_mm06,
+    extract_total=_mm06_total,
+    extract_grand_total=_mm06_grand_total,
 )
