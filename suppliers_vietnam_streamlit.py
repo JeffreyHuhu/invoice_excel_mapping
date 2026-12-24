@@ -812,8 +812,11 @@ register_supplier(
 #       稽核 (每票)：4 筆費用 = Thành tiền trước thuế；費用 + VAT = Tổng thành tiền。
 
 def detect_dsv_vn(text: str) -> bool:
+    """排除緬甸 DSV (MM08)：緬甸帳單目的港常常剛好是越南 (例如 "Ho Chi Minh
+    City, Viet Nam")，"VIET NAM" 字樣會誤觸這裡的越南判斷；緬甸帳單footer
+    固定有 "(MM1)"，越南帳單不會有，用這個排除 (抽樣 2026-12-25 發現)。"""
     upper = text.upper()
-    return "DSV AIR & SEA" in upper and not _is_dhl_vnpt(text) and (
+    return "DSV AIR & SEA" in upper and not _is_dhl_vnpt(text) and "(MM1)" not in upper and (
         "VND" in upper or "VIỆT NAM" in upper or "VIET NAM" in upper)
 
 
