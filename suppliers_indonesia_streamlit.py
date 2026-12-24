@@ -35,7 +35,7 @@ from typing import Dict, List, Optional, Tuple
 
 from extract_utils_streamlit import (
     _ocr_page_text, _ocr_page_with_psm, _scanned_page_indexes, extract_pages_from_pdf,
-    limited_pages, register_supplier, set_supplier_number, SUPPLIER_REGISTRY, SheetBook,
+    is_fcr_or_awb, limited_pages, register_supplier, set_supplier_number, SUPPLIER_REGISTRY, SheetBook,
 )
 from suppliers_common_streamlit import (
     INDO_MONTHS, _search, _fmt_volume, _volume_from_text,
@@ -249,16 +249,9 @@ def detect_kuehne_nagel(text: str) -> bool:
     # 不是帳單，只是同一批出貨文件裡夾帶的其他單據，但內容一樣印著
     # KUEHNE/NAGEL 字樣 (使用者 2026-12-25 抽查緬甸 KN 資料夾：上千份 FCR、
     # 少數 HAWB 被誤判成這家供應商的「低」等級帳單，裡面完全沒有
-    # SALES INVOICE 可擷取，應該交給「未知供應商」分類，不要硬套用帳單規則)。
-    # 真正的 KN Sales Invoice (空運版) 本身也會夾帶 AWB 附件頁、同樣印出
-    # "AIRPORT OF DEPARTURE"/"AIRPORT OF DESTINATION" (JKT1402378 等樣本)，
-    # 所以只有「完全沒有 SALES INVOICE 字樣」時才當成單獨的 FCR/HAWB 排除，
-    # 不要只看有沒有這些關鍵字就排除，否則會誤殺真帳單。
-    is_fcr_or_awb_only = (
-        ("FORWARDER" in upper and "CERTIFICATE RECEIPT" in upper)
-        or ("AIRPORT OF DEPARTURE" in upper and "AIRPORT OF DESTINATION" in upper)
-    )
-    if is_fcr_or_awb_only and "SALES INVOICE" not in upper:
+    # SALES INVOICE 可擷取)。判斷邏輯跟本機批次轉檔 (local_quality.py) 的
+    # 獨立 FCR/HAWB 分類共用同一支 is_fcr_or_awb()，不要分開各寫一份。
+    if is_fcr_or_awb(text):
         return False
     # DSV 印尼帳單的附件 (例如 "Nama : KUEHNE NAGEL INDONESIA") 會印 KUEHNE NAGEL，
     # 但 KN 先註冊，所以這裡要先排除 DSV 帳單 (使用者 2026-11-02 回報)

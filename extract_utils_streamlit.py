@@ -2084,6 +2084,20 @@ def is_bill_of_lading(pdf_path: str, text: str, rows: List[Dict]) -> bool:
     return bool(_BL_FILE_RE.match(os.path.basename(pdf_path)) or _BL_TEXT_RE.search(text or ""))
 
 
+def is_fcr_or_awb(text: str) -> bool:
+    """這份是 Forwarder's Certificate Receipt (FCR) 或 Air Waybill (HAWB)
+    附件，不是帳單：內文有這兩種單據的固定標題/欄位，而且完全沒有 SALES
+    INVOICE 字樣 (真正的帳單即使夾帶 AWB 附件頁，合併後的全文一定還有
+    SALES INVOICE)。供 detect_supplier() 的 KUEHNE_NAGEL 排除、以及本機
+    批次轉檔 (local_quality.py) 的獨立分類共用 (使用者 2026-12-25：緬甸 KN
+    資料夾抽查，上千份這類單據被誤判成 KUEHNE_NAGEL 的「低」等級帳單)。"""
+    upper = (text or "").upper()
+    if "SALES INVOICE" in upper:
+        return False
+    return bool(("FORWARDER" in upper and "CERTIFICATE RECEIPT" in upper)
+                or ("AIRPORT OF DEPARTURE" in upper and "AIRPORT OF DESTINATION" in upper))
+
+
 def standalone_tax_invoice_owner(pdf_path: str, text: str) -> Optional[str]:
     """判斷這份 PDF 是不是「單獨一份的稅務發票」。
 
