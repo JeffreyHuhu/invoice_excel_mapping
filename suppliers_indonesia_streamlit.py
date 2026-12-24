@@ -245,6 +245,21 @@ def detect_kuehne_nagel(text: str) -> bool:
     # (這支規則沒有處理 MM06 版面插在費用列中間的浮水印字母) (2026-12-18)。
     if re.search(r"\bRGN\d+\b", upper) and "MMK" in upper:
         return False
+    # Forwarder's Certificate Receipt (FCR)、Air Waybill (HAWB) 這兩種獨立文件
+    # 不是帳單，只是同一批出貨文件裡夾帶的其他單據，但內容一樣印著
+    # KUEHNE/NAGEL 字樣 (使用者 2026-12-25 抽查緬甸 KN 資料夾：上千份 FCR、
+    # 少數 HAWB 被誤判成這家供應商的「低」等級帳單，裡面完全沒有
+    # SALES INVOICE 可擷取，應該交給「未知供應商」分類，不要硬套用帳單規則)。
+    # 真正的 KN Sales Invoice (空運版) 本身也會夾帶 AWB 附件頁、同樣印出
+    # "AIRPORT OF DEPARTURE"/"AIRPORT OF DESTINATION" (JKT1402378 等樣本)，
+    # 所以只有「完全沒有 SALES INVOICE 字樣」時才當成單獨的 FCR/HAWB 排除，
+    # 不要只看有沒有這些關鍵字就排除，否則會誤殺真帳單。
+    is_fcr_or_awb_only = (
+        ("FORWARDER" in upper and "CERTIFICATE RECEIPT" in upper)
+        or ("AIRPORT OF DEPARTURE" in upper and "AIRPORT OF DESTINATION" in upper)
+    )
+    if is_fcr_or_awb_only and "SALES INVOICE" not in upper:
+        return False
     # DSV 印尼帳單的附件 (例如 "Nama : KUEHNE NAGEL INDONESIA") 會印 KUEHNE NAGEL，
     # 但 KN 先註冊，所以這裡要先排除 DSV 帳單 (使用者 2026-11-02 回報)
     if detect_dsv(text):
@@ -4689,6 +4704,11 @@ def detect_dhl(text: str) -> bool:
     # detect 比對第 1 頁重新 OCR 過的文字才找得到帳單內容，這裡用公司全名排除，
     # 不影響其他真正的 DHL 帳單 (不會印這幾個字)。
     if "HUTCHISON LOGISTICS MYANMAR" in upper:
+        return False
+    # 柬埔寨 KH04 DHL Express (Cambodia) Ltd. 帳單 (suppliers_cambodia_streamlit.py)
+    # 也印著 "DHL EXPRESS"，會被這裡先認走；用這家公司的稅籍號碼 (VAT No.
+    # L001-100045197) 排除，不影響其他真正的 DHL 帳單 (2026-12-25)。
+    if "L001-100045197" in text:
         return False
     return "DHL EXPRESS" in upper or _dhl_is_forwarding(text)
 
