@@ -330,13 +330,29 @@ _MM08_SHIPPING_RE = re.compile(r"OCEAN BILL OF LADING\s+HOUSE BILL OF LADING\s*\
 _MM08_VESSEL_BL_RE = re.compile(
     r"^(?P<vessel>.+\s/\s.+\s/\s\d+)\s+(?P<mbl>[A-Z0-9]+)\s+(?P<bl>[A-Z0-9]+)$")
 _MM08_BL_ONLY_RE = re.compile(r"^[A-Z0-9]+$")
+# 空運版面 (AWB)：FLIGHT / DATE MAWB HAWB，對應海運版面的 VESSEL/OCEAN BL/HOUSE
+# BL；MAWB算MBL NO.、HAWB算B/L NO. (抽樣 2026-12-25 發現，之前只認海運標頭，
+# 空運帳單Vessel/MBL/B-L全部抓不到)
+_MM08_AIR_SHIPPING_RE = re.compile(
+    r"(?m)FLIGHT\s*/\s*DATE\s+MAWB\s+HAWB\s*\n"
+    r"(?P<flight>.+\s/\s\S+)\s+(?P<mawb>[A-Z0-9]+)\s+(?P<hawb>[A-Z0-9]+)\s*$")
 _MM08_SHIPPER_RE = re.compile(
     r"(?:ULTIMATE SHIPPER ULTIMATE CONSIGNEE|SHIPPER CONSIGNEE)\s*\n"
     r"(?P<shipper>.+?O/B IDEA \(MCO\) LTD)")
 _MM08_ITEM_BLOCK_RE = re.compile(
     r"(?s)DESCRIPTION\s+CMT IN (?:USD|MMK)\s+CHARGES IN (?:USD|MMK)\s*\n(?P<block>.*?)\nTOTAL CHARGES")
+# CMT 欄位是選填的 ("Freight Exempt 21,724.80" 完全沒有 "X%=Y" 或 "Zero
+# Rated"，只有 "Exempt")：沒有 CMT 標記時這筆費用沒有稅 (vat=None)，不是
+# 0 (抽樣 2026-12-25 發現，之前強制要求 CMT 欄，缺標記的費用整筆被跳過，
+# 漏掉金額最大的 Freight，稽核整張對不上)。
 _MM08_ITEM_LINE_RE = re.compile(
-    r"^(?P<desc>.*?)\s+(?P<vat>\d+(?:\.\d+)?%=[\d.]+|Zero Rated)\s+(?P<amt>[\d,]+\.\d{2})$")
+    r"^(?P<desc>.*?)(?:\s+(?P<vat>\d+(?:\.\d+)?%=[\d.]+|Zero Rated|Exempt))?"
+    r"\s+(?P<amt>[\d,]+\.\d{2})$")
+# ORIGIN/ETD/DESTINATION/ETA 那一列之後，目的港名稱太長時會換行接著下一行
+# (抽樣 2026-12-25 "Ministro Pistarini Apt/Buenos Aires,\nArgentina")，不是
+# CONTAINERS/VESSEL/FLIGHT/CHARGES 等已知標頭就當延續行接回目的港。
+_MM08_ROUTE_STOP_RE = re.compile(
+    r"^(?:CONTAINERS|Total CO|VESSEL\s*/|FLIGHT\s*/|CHARGES)", re.IGNORECASE)
 
 
 def _mm08_route(text: str):
@@ -344,7 +360,12 @@ def _mm08_route(text: str):
     目的港整欄空白時 (MMK 常見) 只有ETD/ETA兩個日期，目的港回傳None。"""
     m = _MM08_ROUTE_FULL_RE.search(text)
     if m:
-        return m.group("pol").strip(), m.group("etd"), m.group("pod").strip(), m.group("eta")
+        pod = m.group("pod").strip()
+        rest_m = re.match(r"\s*\n([^\n]*)", text[m.end():])
+        extra = rest_m.group(1).strip() if rest_m else ""
+        if extra and not _MM08_ROUTE_STOP_RE.match(extra):
+            pod = f"{pod} {extra}"
+        return m.group("pol").strip(), m.group("etd"), pod, m.group("eta")
     m = _MM08_ROUTE_PARTIAL_RE.search(text)
     if m:
         return m.group("pol").strip(), m.group("etd"), None, m.group("eta")
@@ -354,16 +375,19 @@ def _mm08_route(text: str):
 def _mm08_shipping(text: str):
     """VESSEL / VOYAGE / IMO(LLOYDS) + OCEAN BILL OF LADING + HOUSE BILL OF LADING
     三欄merge成一行；MMK帳單常沒有VESSEL欄，資料行只剩單一個單號，算HOUSE BILL
-    (B/L NO.)，MBL NO.跟Vessel都回傳None。"""
+    (B/L NO.)，MBL NO.跟Vessel都回傳None。空運帳單改認FLIGHT/MAWB/HAWB標頭，
+    Vessel填航班/日期、MBL NO.=MAWB、B/L NO.=HAWB。"""
     m = _MM08_SHIPPING_RE.search(text)
-    if not m:
-        return None, None, None
-    line = m.group("line").strip()
-    full = _MM08_VESSEL_BL_RE.match(line)
-    if full:
-        return full.group("vessel").strip(), full.group("mbl"), full.group("bl")
-    if line and _MM08_BL_ONLY_RE.match(line):
-        return None, None, line
+    if m:
+        line = m.group("line").strip()
+        full = _MM08_VESSEL_BL_RE.match(line)
+        if full:
+            return full.group("vessel").strip(), full.group("mbl"), full.group("bl")
+        if line and _MM08_BL_ONLY_RE.match(line):
+            return None, None, line
+    air_m = _MM08_AIR_SHIPPING_RE.search(text)
+    if air_m:
+        return air_m.group("flight").strip(), air_m.group("mawb"), air_m.group("hawb")
     return None, None, None
 
 
@@ -380,11 +404,16 @@ def _mm08_containers(text: str) -> Optional[str]:
     return ", ".join(codes) if codes else None
 
 
-def _mm08_vat(raw: str) -> float:
-    if raw.strip().upper() == "ZERO RATED":
+def _mm08_vat(raw: Optional[str]) -> Optional[float]:
+    """CMT 欄沒有標記 (raw=None，例如 "Freight Exempt") 時沒有稅可查，回傳
+    None，不是 0：0 代表「有稅率欄、稅率是 0」(Zero Rated)，None 代表「這筆
+    費用根本沒有稅欄」，兩者意思不同。"""
+    if raw is None:
+        return None
+    if raw.strip().upper() in ("ZERO RATED", "EXEMPT"):
         return 0.0
     m = re.search(r"=([\d.]+)$", raw)
-    return _mm08_num(m.group(1)) or 0.0 if m else 0.0
+    return _mm08_num(m.group(1)) if m else 0.0
 
 
 def _mm08_items(text: str) -> List[Dict]:
@@ -490,9 +519,11 @@ register_supplier(
 # 字型問題：部分帳單 (實測 2024 年款) 用預設 pdfplumber 設定擷取時，部分
 # 欄位的空白字元寬度是 0，會被併成一長串沒有空白的文字 (例如
 # "POL:YANGON PlaceofReceipt:YANGON")；換成較小的 x_tolerance (<=1) 就能
-#正確斷字，核心引擎的 find_best_extraction() 本來就會自動嘗試不同
-# x_tolerance 並記錄到 learned_configs.json，不用在這支函式內處理，
-# regex 比對時仍用 \s+ 容許多個空白。
+# 正確斷字。⚠️ 本機批次工具 (local_quality.py) 直接呼叫 parse_invoice_pdf()，
+# 不會走 find_best_extraction() 的多組參數嘗試 (那支只有 run_regression.py/
+# app.py 在用)，預設擷取設定若有這個問題不會自動修正，一定要用 page_text
+# 固定改用 x_tolerance=1 (見 _mm03_page_text()，2026-12-25 抽查「低」批次
+# 發現多張帳單 SUPPLIER/POL/POD/Vessel 全抓不到就是這個原因)。
 #
 # SUPPLIER：頁面重複出現的 "Maersk Logistics & Services Myanmar Ltd" 字樣，
 # 照抄第一次出現的寫法 (使用者確認：有的帳單末尾多一個句點 "Ltd."，有的
@@ -533,24 +564,57 @@ _MM03_BL_HBL_RE = re.compile(r"(?m)^HBL\s+(\S+)\s*$")
 _MM03_BL_FCR_RE = re.compile(r"(?m)^FCR\s+(\S+)\s*$")
 _MM03_TOTAL_RE = re.compile(r"Net\s+value\s+([\d.,]+)")
 _MM03_GRAND_TOTAL_RE = re.compile(r"Amount\s+Due\s+([\d.,]+)")
-# 品項列："1 CFS Receiving Charge 1.956 M3 USD 33.50 1.00000 65.53"；UOM 可能
-# 帶數字 (M3)，不能限定只有字母。
-_MM03_ITEM_RE = re.compile(
-    r"^\d+\s+(?P<desc>.+?)\s+[\d.,]+\s+[A-Za-z0-9]+\s+USD\s+[\d.,]+\s+[\d.,]+\s+"
-    r"(?P<amt>[\d.,]+)$")
-# 品項自己的 VAT，獨立下一行，只有一個金額 (跟 Total Amount Due 小表格裡
+# 品項起始列："1 CFS Receiving Charge 1.956 M3 USD 33.50 1.00000 65.53"；
+# UOM 可能帶數字 (M3)，不能限定只有字母。金額欄 (幣別/單價/ROE/合計四個
+# 欄位) 設計成選填：未達最低計費量時這一列只到 UOM 為止 (後面接一個單獨的
+# ROE 數字，例如 "1 CFS Receiving Charge 0.294 M3 1.00000")，真正金額要
+# 往下看 "Min. Quantity Price" 那一行 (見 _mm03_items())。USD (海運國際線)
+# 跟 MMK (緬甸國內卡車，2026-12-25 新增) 版面幣別欄不同，各自一個 regex。
+_MM03_ITEM_START_USD_RE = re.compile(
+    r"^\d+\s+(?P<desc>.+?)\s+[\d.,]+\s+[A-Za-z0-9]+\s+"
+    r"(?:USD\s+[\d.,]+\s+[\d.,]+\s+(?P<amt>[\d.,]+)|[\d.,]+)\s*$")
+_MM03_ITEM_START_MMK_RE = re.compile(
+    r"^\d+\s+(?P<desc>.+?)\s+[\d.,]+\s+[A-Za-z0-9]+\s+"
+    r"(?:MMK\s+[\d.,]+\s+[\d.,]+\s+(?P<amt>[\d.,]+)|[\d.,]+)\s*$")
+# 品項自己的 VAT，通常是下一行、只有一個金額 (跟 Total Amount Due 小表格裡
 # "Myanmar-5% Commercial TAX 5.00 % 小計 稅額" 那一行不同，那行標籤後面接
-# 的是稅率%，不是單一金額，不會被這個 regex 誤抓)。
-_MM03_ITEM_VAT_RE = re.compile(r"^Myanmar-5%\s+Commercial\s+TAX\s+([\d.,]+)$")
+# 的是稅率%，不是單一金額，不會被這個 regex 誤抓)。稅率不固定是 5% (MMK
+# 版面可能是 0%)，用 \d+(?:\.\d+)?% 容許任何稅率。少數帳單這一行前面還
+# 夾了一行跟這筆費用有關的獨立參考號碼 (例如 "RGN0595475"，不是 B/L NO.
+# 用的那個號碼)，要跳過它才抓得到 VAT，照抄原文併進 description (見
+# CLAUDE.md「描述文字預設照抄 PDF 原文」)。
+_MM03_ITEM_VAT_RE = re.compile(r"^Myanmar-\d+(?:\.\d+)?\s*%\s*Commercial\s+TAX\s+([\d.,]+)$")
+# 未達最低計費量時，真正金額另起一行："Min. Quantity Price 33.50 USD 33.50"，
+# 取整行最後一個數字 (前面那個是單價，重複一次)。
+_MM03_MIN_PRICE_RE = re.compile(r"^Min\.?\s*Quantity\s*Price\b.*?([\d.,]+)\s*$")
+# 品項表結尾的標記：獨立一行的小計金額、或 "Total Packages"/"No Container"/
+# "Total Amount Due" 開頭的下一段，遇到就停止把後面的文字當成續行 (不然會
+# 把頁尾公司名稱、付款說明整段吃進最後一筆費用的 description)。
+_MM03_TABLE_END_RE = re.compile(
+    r"^(?:[\d,]+\.\d{2}$|Total\s+Packages\b|No\s+Container\b|Total\s+Amount\s+Due\b)")
 
 
-def detect_mm03(text: str) -> bool:
+def _mm03_detect_base(text: str) -> bool:
     """部分帳單用預設 pdfplumber 設定擷取時，字間空白寬度是 0，"SERVICES
     MYANMAR" 會被併成 "SERVICESMYANMAR" 沒有空白，用 \\s* 容許零個或多個
     空白才抓得到 (同一個問題也出現在 suppliers_indonesia_streamlit.py 的
     detect_maersk() 排除判斷式，兩邊要一起改)。"""
     upper = text.upper()
     return "INVOICE / TAX INVOICE" in upper and bool(re.search(r"SERVICES\s*MYANMAR", upper))
+
+
+def _mm03_is_mmk(text: str) -> bool:
+    """緬甸國內卡車運輸費版面 (2026-12-25 新增 MM03_MMK)：費用表/小計表表頭
+    是 "Total(MMK)"，跟海運國際線的 "Total(USD)" 用這個字樣區分。"""
+    return "TOTAL(MMK)" in text.upper()
+
+
+def detect_mm03(text: str) -> bool:
+    return _mm03_detect_base(text) and not _mm03_is_mmk(text)
+
+
+def detect_mm03_mmk(text: str) -> bool:
+    return _mm03_detect_base(text) and _mm03_is_mmk(text)
 
 
 def _mm03_num(value: Optional[str]):
@@ -562,24 +626,50 @@ def _mm03_num(value: Optional[str]):
         return None
 
 
-def _mm03_items(text: str) -> List[Dict]:
-    lines = text.splitlines()
+def _mm03_scan_items(text: str, item_start_re: "re.Pattern") -> List[Dict]:
+    """逐行掃描：遇到品項起始列就收集到下一個品項起始列為止。VAT 行之前
+    的任何行 (例如夾雜的參考號碼) 當成 description 續行併回去；VAT 行之後
+    只再多看一行 (可能是 Min. Quantity Price 的真正金額)，不繼續當續行，
+    避免把頁尾公司名稱/付款說明吃進最後一筆費用。USD/MMK 兩種版面共用這
+    個迴圈，只有品項起始列的幣別不同 (item_start_re 參數)。"""
+    lines = [ln.strip() for ln in text.splitlines()]
     items: List[Dict] = []
-    for i, line in enumerate(lines):
-        m = _MM03_ITEM_RE.match(line.strip())
-        if not m:
+    i, n = 0, len(lines)
+    while i < n:
+        start_m = item_start_re.match(lines[i])
+        if not start_m:
+            i += 1
             continue
+        desc_parts = [start_m.group("desc").strip()]
+        amount = _mm03_num(start_m.group("amt"))
         vat = None
-        if i + 1 < len(lines):
-            vat_m = _MM03_ITEM_VAT_RE.match(lines[i + 1].strip())
+        i += 1
+        while i < n and not item_start_re.match(lines[i]):
+            vat_m = _MM03_ITEM_VAT_RE.match(lines[i])
             if vat_m:
                 vat = _mm03_num(vat_m.group(1))
+                i += 1
+                break
+            if _MM03_TABLE_END_RE.match(lines[i]):
+                break
+            if lines[i]:
+                desc_parts.append(lines[i])
+            i += 1
+        if amount is None and i < n:
+            min_m = _MM03_MIN_PRICE_RE.match(lines[i])
+            if min_m:
+                amount = _mm03_num(min_m.group(1))
+                i += 1
         items.append({
-            "description": m.group("desc").strip(),
-            "amount": _mm03_num(m.group("amt")),
+            "description": " ".join(desc_parts).strip(),
+            "amount": amount,
             "vat": vat,
         })
     return items
+
+
+def _mm03_items(text: str) -> List[Dict]:
+    return _mm03_scan_items(text, _MM03_ITEM_START_USD_RE)
 
 
 def _mm03_total(text: str) -> Optional[float]:
@@ -630,11 +720,77 @@ def parse_mm03(text: str) -> Dict:
     return {"header": {}, "items": [{**header, **it} for it in items]}
 
 
+def _mm03_page_text(pdf_path: str) -> List[str]:
+    """固定用 x_tolerance=1 擷取 (見上方字型問題說明)；本機批次工具不會
+    自動多試幾組參數，這裡用 page_text 強制每次都用這組設定。"""
+    from extract_utils_streamlit import extract_pages_from_pdf
+    return extract_pages_from_pdf(pdf_path, x_tolerance=1)
+
+
 register_supplier(
     "MM03", "Maersk Logistics & Services Myanmar Ltd",
     detect_mm03, parse_mm03,
     extract_total=_mm03_total,
     extract_grand_total=_mm03_grand_total,
+    page_text=_mm03_page_text,
+)
+
+
+# ---------------------------------------------------------------------------
+# 供應商 MM03_MMK：同一份 "INVOICE / TAX INVOICE"，緬甸國內卡車運輸費版面
+# (2026-12-25 新增，使用者確認比照 MM08 的做法依幣別分代號，廠商代號/
+# 公司名稱沿用 MM03)
+# ---------------------------------------------------------------------------
+#
+# 版面跟 MM03 (USD 海運國際線) 共用大部分欄位 (Invoice Date/Document No./
+# Your reference/ETD/ETA/頁尾公司名稱寫法都一樣)，但：
+#   - 只有單一筆卡車費用，沒有 POL/POD/Vessel/Container (單趟卡車運輸，
+#     沒有海運資訊)，這些欄位一律留 None → N/A。
+#   - "CBL xxx" 這個獨立一行的參考號碼不是 B/L NO. (使用者確認：國內卡車
+#     沒有提單概念，B/L NO. 固定 N/A，不要去抓 CBL 的值)。
+#   - 稅率不是固定 5%，實測樣本是 0% (品項本身甚至沒有印出稅額列)；VAT
+#     regex 已經改成接受任何稅率 (_MM03_ITEM_VAT_RE)，vat 抓不到就是 None。
+#   - 開單抬頭的 "Issued by:" 公司有時印 "Damco Logistics Myanmar
+#     Limited"，但頁尾品牌仍是 "Maersk Logistics & Services Myanmar Ltd"；
+#     SUPPLIER 統一照抄頁尾那個 (跟 MM03 USD 版一致)，不要改成 Damco。
+
+def parse_mm03_mmk(text: str) -> Dict:
+    header_m = _MM03_HEADER_LINE_RE.search(text)
+    doc_no_m = _MM03_DOC_NO_RE.search(text)
+    order_m = _MM03_ORDER_RE.search(text)
+    etd_m = _MM03_ETD_RE.search(text)
+    eta_m = _MM03_ETA_RE.search(text)
+    supplier_m = _MM03_SUPPLIER_RE.search(text)
+
+    header = {
+        "invoice_no": doc_no_m.group(1) if doc_no_m else None,
+        "invoice_date": (_format_date_en_from_month_name(
+            header_m.group("day"), header_m.group("mon"), header_m.group("year"))
+            if header_m else None),
+        "supplier": supplier_m.group(0).strip() if supplier_m else None,
+        "consignee": header_m.group("consignee").strip() if header_m else None,
+        "order_no": order_m.group(1) if order_m else None,
+        "arrive_date": (_format_date_en_from_month_name(*eta_m.groups()) if eta_m else None),
+        "onboard_date": (_format_date_en_from_month_name(*etd_m.groups()) if etd_m else None),
+        "bl_no": "N/A",
+        "mbl_no": "N/A",
+        "port_of_loading": "N/A",
+        "port_of_discharge": "N/A",
+        "volume": "N/A",
+        "vessel": "N/A",
+        "container_no": "N/A",
+        "shipper": "N/A",
+    }
+    items = _mm03_scan_items(text, _MM03_ITEM_START_MMK_RE) or [{}]
+    return {"header": {}, "items": [{**header, **it} for it in items]}
+
+
+register_supplier(
+    "MM03_MMK", "Maersk Logistics & Services Myanmar Ltd",
+    detect_mm03_mmk, parse_mm03_mmk,
+    extract_total=_mm03_total,
+    extract_grand_total=_mm03_grand_total,
+    page_text=_mm03_page_text,
 )
 
 

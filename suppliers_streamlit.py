@@ -122,8 +122,10 @@ SUPPLIER_NUMBERS = {
     "MM08_USD": ("MM08", "100026210", "DSV Air & Sea (Myanmar) Limited"),
     "MM08_MMK": ("MM08", "100026210", "DSV Air & Sea (Myanmar) Limited"),
     # 工作表序號 3：Maersk Logistics & Services Myanmar Ltd 的
-    # "INVOICE / TAX INVOICE" (2026-12-18 建立)
+    # "INVOICE / TAX INVOICE" (2026-12-18 建立)；MM03_MMK 是同一家供應商的
+    # 緬甸國內卡車運輸費版面 (2026-12-25 新增，依幣別分代號，比照 MM08)
     "MM03": ("MM03", "100020223", "Maersk Logistics & Services Myanmar Ltd"),
+    "MM03_MMK": ("MM03", "100020223", "Maersk Logistics & Services Myanmar Ltd"),
     # 工作表序號 6：Kuehne + Nagel Limited Myanmar 的 "SALES INVOICE"
     # (2026-12-18 建立)
     "MM06": ("MM06", "100020410", "Kuehne + Nagel Limited Myanmar"),
