@@ -8393,6 +8393,12 @@ def detect_opl_usd(text: str) -> bool:
     # 的擷取規則，這裡只是避免 OPL_USD 搶著認。
     if "MYANMAR" in upper:
         return False
+    # Dest 是孟加拉 (CHATTOGRAM, BANGLADESH／PAYER 寶成孟加拉 TBAPOH00) 的
+    # OUTBOUND DEBIT NOTE/INVOICE 歸獨立供應商 BD05_OPL_USD
+    # (suppliers_bangladesh_streamlit.py，2026-12-26)，不要搶著認；不要改
+    # BD05_OPL_USD 的擷取規則，這裡只是避免 OPL_USD 搶著認。
+    if "BANGLADESH" in upper or "TBAPOH" in upper:
+        return False
     # 掃描的空運 INVOICE ("OLCCGK251026")：預設 OCR 漏讀 FILE NO，會被誤認成 ORIENTAL_MULTIMODAL。
     # 有公司名稱 + INVOICE/DEBIT NOTE 標題 + HB/L 就算；擷取時 _opl_pages 會重新 OCR
     scanned_dn = re.search(r"ORIENTAL\s*POWER\s*LOGISTICS", upper) and re.search(r"[HAUB]B/L", upper) \

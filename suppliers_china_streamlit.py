@@ -68,6 +68,12 @@ from suppliers_common_streamlit import _search, _format_date_en_from_month_name,
 
 
 def detect_ch01(text: str) -> bool:
+    # 孟加拉線 ORIENTAL POWER LOGISTICS (suppliers_bangladesh_streamlit.py
+    # BD05_OPL_USD) 的帳單常附上「ORIENTAL LOGISTICS GROUP LTD.」／「SALEM
+    # LOGISTICS CO., LTD」當承運人的 B/L 附件，會被下面關鍵字誤認成 CH01；
+    # 用 BANGLADESH/TBAPOH 排除，不要改 CH01 本身的判斷規則 (2026-12-26)。
+    if "BANGLADESH" in text.upper() or "TBAPOH" in text.upper():
+        return False
     if "SALEM LOGISTICS COMPANY LTD" in text or "ORIENTAL LOGISTICS GROUP LTD" in text:
         return True
     # 2026-12-04 答案：一張發票印成兩個實體頁 ("Page: 1/2"/"Page: 2/2") 時，

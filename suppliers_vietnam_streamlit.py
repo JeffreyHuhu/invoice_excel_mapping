@@ -4089,11 +4089,18 @@ def detect_trans_wagon(text: str) -> bool:
     # 誤判成這家 (2026-12-03 "KINGDOM OF CAMBODIA"；2026-12-17 "SITC CONTAINER
     # LINES (CAMBODIA)" 的到貨通知提到 "TRANS WAGON INT'L (HK) CO., LTD.")。
     # 附件頁形形色色列不完，直接認 KH01 自己的稅籙號碼 (比任何關鍵字都穩定)。
-    if "KINGDOM OF CAMBODIA" in text.upper() or "L001-103007369" in text:
+    upper = text.upper()
+    if "KINGDOM OF CAMBODIA" in upper or "L001-103007369" in text:
+        return False
+    # 孟加拉 BD11 "TRANS WAGON INTERNATIONAL CO.,LTD" (WAGON GROUP，香港/台灣
+    # 公司) 的 FREIGHT INVOICE 也含 "TRANS WAGON" 字樣，但不是這裡的越南供應商
+    # (CÔNG TY TNHH LIÊN VẬN QUỐC TẾ)；用孟加拉帳單獨有的「FREIGHT INVOICE +
+    # CHITTAGONG」組合排除 (2026-12-26)。
+    if "FREIGHT INVOICE" in upper and "CHITTAGONG" in upper:
         return False
     norm = _vt_norm(text)
     has_symbol = re.search(r"\b\dC\d{2}TYY\b", text) is not None
-    return "TRANS WAGON" in text.upper() or (
+    return "TRANS WAGON" in upper or (
         ("RED INV NO" in norm or "FREIGHT STATEMENT" in norm) and has_symbol)
 
 
