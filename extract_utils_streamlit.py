@@ -2441,7 +2441,7 @@ def _page_balances(entry: Dict, text: str) -> Optional[bool]:
 def _page_header_complete(entry: Dict, text: str) -> bool:
     """這一頁的 INVOICE NO/CONSIGNEE 都抓到值。這兩欄通常來自同一段表頭文字，
     OCR 漏讀表頭時會一起缺值，用來在金額稽核都兜不起來時當另一個訊號
-    (2026-11-27 CH01 答案：掃描頁的表頭常跟 INVOICE NO 疊在一起漏讀，跟金額
+    (2026-11-27 CH100 答案：掃描頁的表頭常跟 INVOICE NO 疊在一起漏讀，跟金額
     讀錯是兩種各自獨立的 OCR 誤差，不能只看金額決定)。"""
     try:
         header = entry["parse"](text).get("header") or {}
@@ -2460,7 +2460,7 @@ def _choose_page_variant(entry: Dict, original: str, psm_text: str, alt_text: st
       2. 都沒有「兩項都過」，但有版本的 INVOICE NO/CONSIGNEE 完整，優先選它
          (表頭缺值代表連這是哪一張發票都認不出來，比金額對不上更嚴重；金額
          不平至少還能看出是哪一張發票，人工只要核對一個數字。2026-11-27
-         CH01 17092026105151：psm 6 抓到表頭但負號偶爾讀漏、金額就不平，
+         CH100 17092026105151：psm 6 抓到表頭但負號偶爾讀漏、金額就不平，
          原圖金額剛好對但整段表頭漏讀，兩者都是 ERROR，優先保留表頭完整的
          版本)。
       3. 都沒有完整表頭，選「金額稽核有過」的 (舊行為)。

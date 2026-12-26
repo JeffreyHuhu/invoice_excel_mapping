@@ -5709,9 +5709,9 @@ def detect_oriental_multimodal(text: str) -> bool:
     # 夾帶的其他文件裡提到的第三方 (例如空運提單上印的是另一家越南承運商的
     # 全名，剛好跟這個關鍵字一樣，連「ORIENTAL LOGISTICS MULTIMODA」這個
     # 片段都對得到)，不是真的 VN14 帳單本身。排除「同一份文字裡也出現中國
-    # CH01 SALEM/ORIENTAL LOGISTICS GROUP 頁首」的情況 (2026-11-30 中國 OPL
+    # CH100 SALEM/ORIENTAL LOGISTICS GROUP 頁首」的情況 (2026-11-30 中國 OPL
     # 月結單樣本：夾帶的 AWB 附件頁被誤判成 VN14，見
-    # suppliers_china_streamlit.py CH01)。
+    # suppliers_china_streamlit.py CH100)。
     if "SALEM LOGISTICS COMPANY LTD" in norm or "ORIENTAL LOGISTICS GROUP LTD" in norm:
         return False
     return ("ORIENTAL LOGISTICS MULTIMODA" in norm

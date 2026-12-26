@@ -181,15 +181,15 @@
     "config": {},
     "score": 1.0
   },
-  "CH01": {
+  "CH100": {
     "config": {},
     "score": 1.0
   },
-  "CH02": {
+  "CH101": {
     "config": {},
     "score": 1.0
   },
-  "CH03": {
+  "CH28": {
     "config": {},
     "score": 1.0
   },
@@ -233,6 +233,58 @@
     "score": 1.0
   },
   "MM09": {
+    "config": {},
+    "score": 1.0
+  },
+  "MM03_MMK": {
+    "config": {},
+    "score": 1.0
+  },
+  "KH04": {
+    "config": {},
+    "score": 1.0
+  },
+  "KH04_USD": {
+    "config": {},
+    "score": 1.0
+  },
+  "KH05_USD": {
+    "config": {},
+    "score": 1.0
+  },
+  "KH01_OPL_USD": {
+    "config": {},
+    "score": 1.0
+  },
+  "KH02-HMH_USD": {
+    "config": {},
+    "score": 1.0
+  },
+  "KH100_USD": {
+    "config": {},
+    "score": 1.0
+  },
+  "BD01_RAZIA": {
+    "config": {},
+    "score": 1.0
+  },
+  "BD04_LEOPARD_USD": {
+    "config": {},
+    "score": 1.0
+  },
+  "BD05_OPL_USD": {
+    "config": {},
+    "score": 1.0
+  },
+  "BD07_JANE_TRADING": {
+    "config": {},
+    "score": 1.0
+  },
+  "BD10_AR_EXPRESS": {
+    "config": {},
+    "score": 1.0
+  },
+  "BD11_WAGON_USD": {
     "config": {},
     "score": 1.0
   }

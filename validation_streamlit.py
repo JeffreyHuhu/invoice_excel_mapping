@@ -76,13 +76,13 @@ REQUIRED_HEADER_FIELDS = ("invoice_date", "invoice_no", "supplier", "consignee")
 # 帳單本身完全沒有 "TO:" 客戶欄，檔名也沒有集團公司名稱可以頂替：CONSIGNEE 填 N/A
 # 是使用者 2026-11-19 在 VN14_Claude_Code_修改說明.md 確認過的行為 (不是抓錯)，
 # 缺值降為 WARN。帳單上真的有 "TO:" 時仍正常擷取，不受影響。
-# CH03 超捷：空運请款明细/费用确认书本身沒有發票字軌 (使用者 CH03_Claude_Code_修改
-# 說明.md 確認："INVOICE NO | N/A")，INVOICE NO 填 N/A 是帳單本來就沒有，不是抓錯，
-# 缺值降為 WARN (2026-12-02)。
+# CH28 超捷 (原 CH03，2026-12-27 改代號)：空運请款明细/费用确认书本身沒有發票
+# 字軌 (使用者 CH28_Claude_Code_修改說明.md 確認："INVOICE NO | N/A")，INVOICE
+# NO 填 N/A 是帳單本來就沒有，不是抓錯，缺值降為 WARN (2026-12-02)。
 SUPPLIER_WARN_ONLY_HEADER_FIELDS = {"VINH_HUNG_LONG": {"invoice_no"}, "APL_VN": {"invoice_no"},
                                      "NGUYEN_HUONG": {"invoice_no"},
                                      "ORIENTAL_MULTIMODAL": {"consignee"},
-                                     "CH03": {"invoice_no"}}
+                                     "CH28": {"invoice_no"}}
 
 # 個別供應商另外的必要欄位 (使用者在答案 Excel 提示列標「(必要)」的欄位)：
 # {供應商: {欄位: 缺值時的等級}}。"container_no" 只在整櫃 (材積是「數量X櫃型」) 時才必要。
@@ -215,12 +215,13 @@ SUPPLIER_EXEMPTIONS: Dict[str, set] = {
 }
 
 # 供應商例外：帳單本身完全沒有總額/合計欄位可以勾稽金額，不當作「未勾稽」
-# 拖累成「低」(見下方 _level() 的 NO_TOTAL_AUDIT 規則)。CH03 超捷的空運请款
-# 明细/费用确认书全系列樣本都沒有合計列，查核方式是跟明細本身的加總比對
-# (見 CH03_Claude_Code_修改說明.md)，不是漏做稽核，使用者 2026-12-02 確認
-# 這家供應商另做例外；其他供應商未勾稽仍一律列為「低」(2026-11-12 最高指導
-# 原則，所有供應商都適用，不要套用到新供應商上除非使用者另外確認)。
-SUPPLIER_NO_TOTAL_AUDIT_EXEMPT = {"CH03"}
+# 拖累成「低」(見下方 _level() 的 NO_TOTAL_AUDIT 規則)。CH28 超捷 (原 CH03，
+# 2026-12-27 改代號) 的空運请款明细/费用确认书全系列樣本都沒有合計列，查核
+# 方式是跟明細本身的加總比對 (見 CH28_Claude_Code_修改說明.md)，不是漏做稽核，
+# 使用者 2026-12-02 確認這家供應商另做例外；其他供應商未勾稽仍一律列為「低」
+# (2026-11-12 最高指導原則，所有供應商都適用，不要套用到新供應商上除非使用者
+# 另外確認)。
+SUPPLIER_NO_TOTAL_AUDIT_EXEMPT = {"CH28"}
 
 
 LEVEL_HIGH = "高"

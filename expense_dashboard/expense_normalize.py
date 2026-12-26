@@ -380,9 +380,10 @@ EXPENSE_ALIASES = {
     "LOADING CHARGE": "Loading Fee",
     "LOADING": "Loading Fee",
     "DRAYAGE": "Drayage Charge",
-    # 中國 CH01：POL-/POD- 字首分別是起運港/目的港費用，跟既有 ORIGIN/DESTINATION
-    # 命名慣例合併；OCR 常見字母/數字混淆的錯字 (O 讀成 0) 也在這裡一併對應
-    # (使用者 2026-12-08，整併 CH01_CH02_CH03_資料模板彙總.xlsx 用)。
+    # 中國 CH100 (原 CH01，2026-12-27 改代號)：POL-/POD- 字首分別是起運港/目的港
+    # 費用，跟既有 ORIGIN/DESTINATION 命名慣例合併；OCR 常見字母/數字混淆的錯字
+    # (O 讀成 0) 也在這裡一併對應 (使用者 2026-12-08，整併
+    # CH01_CH02_CH03_資料模板彙總.xlsx 用，當時代號還是 CH01/CH02/CH03)。
     "TERMINAL CHARGE": "Terminal Handling Charge",
     "POL TERMINAL HANDLING CHARGE": "Origin Terminal Handling Charge",
     "POD TERMINAL HANDLING CHARGE": "Destination Terminal Handling Charge",
@@ -503,7 +504,7 @@ def expense_key(description) -> Optional[str]:
     # 中文等 CJK 字元原本不在允許清單裡，整段費用名稱全部變成空白，
     # 不同的中文費用名稱都會被清成同一個空字串 (None)，因此都歸進
     # UNKNOWN_EXPENSE，彼此之間「被合併」成同一筆，但其實語意完全不同
-    # (CH02/CH03 中文費用名稱查出，2026-12-08)。保留中文字元，不要清掉。
+    # (CH101/CH28 中文費用名稱查出，2026-12-08)。保留中文字元，不要清掉。
     # "%" 原本不在允許清單，稅率 (例如 "VAT 8%") 的 % 會被整個清掉
     # (使用者 2026-12-16 查出：合併後顯示成 "Vat 8")。
     # PPN/VAT 稅率的小數點 (例如 "PPN 1,2%") 會被下面這條規則當標點清成空白，
@@ -572,17 +573,25 @@ SUPPLIER_CURRENCY: dict = {
     "ORIENTAL POWER LOGISTICS CO., LTD": "USD",
     # 柬埔寨 KH01 Oriental Logistics & Distribution：幣別固定 USD (供應商規則文件已確認，2026-11-19)
     "ORIENTAL LOGISTICS & DISTRIBUTION (CAMBODIA) CO., LTD": "USD",
-    # 中國 CH01 Salem Logistics (香港)：帳單幣別固定 USD，放在「中國」資料夾但不是人民幣
-    # (供應商規則文件已確認，2026-11-26)。CH01 帳單抬頭看哪個關係企業名稱出現，
-    # 兩個名稱都要列 (見 suppliers_china_streamlit.parse_ch01())。
+    # 柬埔寨 KH04 DHL Express (Cambodia) Ltd：同一家公司依帳單版面分兩個供應商
+    # 代號，SUPPLIER 欄位文字本身就能分辨幣別 (供應商規則文件已確認，2026-12-25)。
+    # KH04 代墊款單幣別 KHR (跟 COUNTRY_CURRENCY 的 KH 預設值一樣，這裡明確列出
+    # 避免未來改預設值時連帶影響)；KH04_USD TAX INVOICE 幣別 USD。
+    "DHL EXPRESS (CAMBODIA) LTD": "KHR",
+    "DHL EXPRESS ( CAMBODIA) LTD.": "USD",
+    # 中國 CH100 Salem Logistics (香港，原 CH01，2026-12-27 改代號)：帳單幣別固定
+    # USD，放在「中國」資料夾但不是人民幣 (供應商規則文件已確認，2026-11-26)。
+    # CH100 帳單抬頭看哪個關係企業名稱出現，兩個名稱都要列
+    # (見 suppliers_china_streamlit.parse_ch100())。
     "SALEM LOGISTICS COMPANY LTD.": "USD",
     "ORIENTAL LOGISTICS GROUP LTD.": "USD",
-    # 中國 CH02/CH03：帳單幣別人民幣 (CNY)；公司名稱不符合 _COUNTRY_NAME_RES 任何
-    # 國別特徵 (CH02 是英文名稱、CH03 是中文)，folder_currency() 也抓不到 (資料夾
-    # 不是剛好叫「中國」)，直接用供應商名稱指定幣別 (使用者 2026-12-08)。
+    # 中國 CH101/CH28 (原 CH02/CH03，2026-12-27 改代號)：帳單幣別人民幣 (CNY)；
+    # 公司名稱不符合 _COUNTRY_NAME_RES 任何國別特徵 (CH101 是英文名稱、CH28 是
+    # 中文)，folder_currency() 也抓不到 (資料夾不是剛好叫「中國」)，直接用供應商
+    # 名稱指定幣別 (使用者 2026-12-08)。
     "NINGBO SAILING LOGISTICS CO., LTD. SHENZHEN BRANCH": "CNY",
     "东方超捷国际货运代理（深圳）有限公司上海分公司": "CNY",
-    # CH03 全中文名稱沒有對應的英文翻譯，english_note() 在找不到翻譯時退回把
+    # CH28 全中文名稱沒有對應的英文翻譯，english_note() 在找不到翻譯時退回把
     # 中文裡的全角括號「（）」換成半角「()」當「翻譯」，整段文字再包一層括號
     # 接在後面，裡面又有括號 (巢狀括號)，detect_currency() 去掉結尾備註的 regex
     # 只處理不巢狀的一層括號，去不掉，所以直接把這個已知的完整字串也列進來
