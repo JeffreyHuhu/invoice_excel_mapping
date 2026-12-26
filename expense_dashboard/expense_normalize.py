@@ -597,6 +597,13 @@ SUPPLIER_CURRENCY: dict = {
     # 只處理不巢狀的一層括號，去不掉，所以直接把這個已知的完整字串也列進來
     # (2026-12-08 查出)。
     "东方超捷国际货运代理（深圳）有限公司上海分公司 (东方超捷国际货运代理(深圳)有限公司上海分公司)": "CNY",
+    # 中國 CH20_HKD／CH21／CH23 (香港，供應商規則文件已確認)：帳單幣別 HKD，
+    # 費用名稱裡的 "HKD" 沒有加括號 (例如 "... @ HKD 0.60/KG")，_DESC_CURRENCY_RE
+    # 比對不到，公司名稱也沒有 _COUNTRY_NAME_RES 任何國別特徵、資料夾又是「中國」
+    # (預設 CNY)，一定要在這裡明確列出 (2026-12-27)。
+    "MOL CONSOLIDATION SERVICE LTD.": "HKD",
+    "DSV AIR & SEA LTD.": "HKD",
+    "裕元物流有限公司 YUE YUEN LOGISTICS LIMITED": "HKD",
 }
 
 # INVOICE NO 不是供應商自己的帳單號碼 (例如寶成的發票號、OPL 的 FILE NO) 的
