@@ -13,7 +13,8 @@ import re
 from typing import Dict, List, Optional
 
 from extract_utils_streamlit import register_supplier
-from suppliers_common_streamlit import _search, _format_date_en_from_month_name
+from suppliers_common_streamlit import (
+    _search, _format_date_en_from_month_name, _format_date_en)
 
 
 # ===========================================================================
@@ -370,4 +371,199 @@ register_supplier(
     invoice_page=detect_reimbursement,
     extract_total=lambda t: _reimb_totals(t, "net"),
     extract_grand_total=lambda t: _reimb_totals(t, "gross"),
+)
+
+
+# ===========================================================================
+# 供應商 KH05_USD：DOLPHIN INTERNATIONAL TRANSPORTATION CO.,LTD（柬埔寨排名
+# 第 6 家，2026-12-25）
+# ===========================================================================
+#
+# 文字型 PDF (Stimulsoft Reports)，1 頁 = 1 張發票。高棉文字型缺字/雙欄換行
+# 常把高棉文標籤的殘字插進英文標籤「中間」(不是前後)，例如 "SHIPPER" 變成
+# "SHូនIPPER"、"ETA" 變成 "E់ TA"、"VSL./VOY." 變成 "V៉រSL./VOY."——跟其他
+# 供應商「高棉字殘字只出現在英文標籤前後」不一樣，直接用 (cid:\d+) 判斷不夠。
+# 這裡改成先整份文字清掉高棉文 Unicode 區段 (U+1780~U+17FF) 跟少數殘留的
+# Private Use Area 符號 (U+E000~U+F8FF)，再對清乾淨的文字下 regex，英文標籤
+# 就會變回完整單字 ("SHូនIPPER" -> "SHIPPER")，不用每個標籤各自寫一次容錯。
+#
+# 同一家有三種版面 (使用者確認)：
+#   A. 出口 海運：有 BL NO./VSL./VOY./POL/POD/WEIGHT/MEASUREMENT/CNT NO.
+#   B. 進口 空運：有 MAWB/HAWB/FLIGHT NO./ORGN/DEST./QUANTITY
+#   C. STATEMENT OF ACCOUNT (對帳單彙總表)：每一列都已有對應的 TAX INVOICE/
+#      代墊款 PDF 轉檔，會重複計算金額，所以不辨識、不擷取 (辨識等級「低」，
+#      跟一般無法辨識的帳單一樣落在「未知供應商」，INVOICE NO/SUPPLIER 等
+#      必填欄位缺漏=ERROR，不會被誤判成這家供應商的帳單)。
+#
+# INVOICE NO 開頭決定費用性質：DLTI26-xxxxx = 稅務發票 (VAT 10%)；
+# R2026-xxxxx = 代墊款 (VAT 空白 -> 0)。兩種都在最後加一列「VAT 10%」
+# (整張帳單只有一列稅金，amount=N/A、vat=稅額，見 CLAUDE.md VAT 稽核分類 2)。
+#
+# Shipper 欄位帳單本身的文字框有寬度限制，過長的公司名稱會被印表機截斷
+# (使用者確認，例：真實公司名稱 "W.L. GORE & ASSOCIATES TECHNOLOGIES
+# (SHENZHEN) CO LTD" 帳單上只印到 "W.L. GORE & ASSOCIATES TECHNOL"，第 31
+# 個字以後被截掉)，照帳單印出來的樣子抄，不要自己接回完整公司名稱。
+
+_KH05_CID_RE = re.compile(r"\(cid:\d+\)")
+_KH05_JUNK_RE = re.compile(r"[\u1780-\u17FF\uE000-\uF8FF]+")
+_KH05_SHIPPER_MAX_LEN = 30  # 帳單文字框寬度上限，見上方區塊說明
+
+
+def _kh05_clean(text: str) -> str:
+    """去掉 (cid:NNN) 殘字標記與高棉文/Private Use Area 字元，讓英文標籤
+    還原成完整單字，regex 才抓得到 (見區塊說明)。"""
+    return _KH05_JUNK_RE.sub("", _KH05_CID_RE.sub("", text or ""))
+
+
+def _kh05_num(value: Optional[str]):
+    if not value:
+        return None
+    try:
+        return float(str(value).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def detect_kh05_usd(text: str) -> bool:
+    upper = text.upper()
+    if "DOLPHIN INTERNATIONAL TRANSPORTATION" not in upper:
+        return False
+    # STATEMENT OF ACCOUNT (對帳單彙總表) 不是帳單，不要承認 (見區塊說明 C)。
+    if "STATEMENT OF ACCOUNT" in upper:
+        return False
+    return "TAX INVOICE" in upper
+
+
+_KH05_INV_NO_RE = re.compile(r"INV No\s*:\s*(\S+)")
+_KH05_DATE_RE = re.compile(r"\bDate\s*:\s*(\d{1,2})/(\d{1,2})/(\d{4})")
+_KH05_CUSTOMER_RE = re.compile(r"CUSTOMER:\s*(.+?)\s*/\s*Date")
+_KH05_REF_NO_RE = re.compile(r"Ref No\s*:\s*(\S+)")
+# Format A (出口 海運)
+_KH05_BL_NO_RE = re.compile(r"\bBL NO\s*:\s*(\S+)")
+_KH05_VESSEL_RE = re.compile(r"VSL\./VOY\.\s*:\s*(.+?)\s*$", re.MULTILINE)
+_KH05_ETD_RE = re.compile(r"\bETD\s*:\s*(\d{1,2})/(\d{1,2})/(\d{4})")
+_KH05_ETA_RE = re.compile(r"\bE\s*TA\s*:\s*(\d{1,2})/(\d{1,2})/(\d{4})")
+_KH05_MEASUREMENT_RE = re.compile(r"MEASUREMENT\s*:\s*([\d.]+)\s*CBM")
+_KH05_WEIGHT_RE = re.compile(r"\bWEIGHT\s*:\s*([\d.]+KGS)")
+_KH05_POL_POD_RE = re.compile(r"POL/POD\s*:\s*([A-Z]+)/([A-Z]+)")
+_KH05_CONTAINER_RE = re.compile(r"^([A-Z]{4}\d{7})$", re.MULTILINE)
+# Format B (進口 空運)
+_KH05_MAWB_RE = re.compile(r"M AWB\s*:\s*(\S+)")
+_KH05_HAWB_RE = re.compile(r"H AWB\s*:\s*(\S+)")
+_KH05_FLIGHT_RE = re.compile(r"FLIGHT NO\.\s*:\s*(\S+)")
+_KH05_QUANTITY_RE = re.compile(r"QUANTITY:\s*(\S+)")
+_KH05_ORGN_RE = re.compile(r"ORGN\s*:\s*([A-Z]{2,5})\b")
+_KH05_DEST_RE = re.compile(r"DEST\.\s*:\s*([A-Z]{2,5})\b")
+# 帳單本身的文字框會把 SHIPPER 標籤跟高棉文殘字黏在一起 (見區塊說明)，清過
+# 的文字已經還原成完整單字，剩下的差異只是 Format A 後面接著 WEIGHT 標籤
+# (同一行)、Format B 這一行就結束 (換行)，兩種都要接住。
+_KH05_SHIPPER_RE = re.compile(r"SHIPPER\s*:\s*(.+?)\s*(?:/WEIGHT\b|$)", re.MULTILINE)
+# 費用列："No DESCRIPTION Quantity UNIT UNIT PRICE TOTAL AMOUNT"
+_KH05_ITEM_RE = re.compile(
+    r"^\d+\s+(?P<desc>[A-Z][A-Za-z0-9/,.\-&' ]*?)\s+(?P<qty>\d+)\s+(?P<unit>\S+)\s+"
+    r"(?P<price>[\d,]+(?:\.\d+)?)\s+(?P<amount>[\d,]+\.\d{2})\s*$",
+    re.MULTILINE)
+_KH05_TOTAL_RE = re.compile(r"TOTAL AMOUNT\s+([\d,]+\.\d{2})")
+_KH05_VAT_RE = re.compile(r"VAT\(10%\)\s*([\d,]+\.\d{2})?")
+_KH05_GRAND_TOTAL_RE = re.compile(r"GRAND TOTAL IN DOLLAR\s+([\d,]+\.\d{2})")
+
+
+def parse_kh05_usd(text: str) -> Dict:
+    upper = text.upper()
+    if "STATEMENT OF ACCOUNT" in upper:
+        return {"header": {}, "items": []}  # 彙總表不轉 (見區塊說明 C)
+
+    cleaned = _kh05_clean(text)
+    no_m = _KH05_INV_NO_RE.search(cleaned)
+    date_m = _KH05_DATE_RE.search(cleaned)
+    customer_m = _KH05_CUSTOMER_RE.search(cleaned)
+    ref_m = _KH05_REF_NO_RE.search(cleaned)
+    shipper_m = _KH05_SHIPPER_RE.search(cleaned)
+    shipper = shipper_m.group(1).strip()[:_KH05_SHIPPER_MAX_LEN] if shipper_m else None
+
+    is_air = bool(_KH05_FLIGHT_RE.search(cleaned))
+    if is_air:
+        # Format B：進口 空運
+        hawb_m = _KH05_HAWB_RE.search(cleaned)
+        mawb_m = _KH05_MAWB_RE.search(cleaned)
+        flight_m = _KH05_FLIGHT_RE.search(cleaned)
+        qty_m = _KH05_QUANTITY_RE.search(cleaned)
+        weight_m = _KH05_WEIGHT_RE.search(cleaned)
+        orgn_m = _KH05_ORGN_RE.search(cleaned)
+        dest_m = _KH05_DEST_RE.search(cleaned)
+        volume = (f"{qty_m.group(1)} / {weight_m.group(1)}"
+                  if qty_m and weight_m else (qty_m.group(1) if qty_m else
+                  (weight_m.group(1) if weight_m else None)))
+        header_extra = {
+            "arrive_date": "N/A",
+            "onboard_date": "N/A",
+            "bl_no": hawb_m.group(1) if hawb_m else None,
+            "mbl_no": mawb_m.group(1).rstrip(".") if mawb_m else None,
+            "port_of_loading": orgn_m.group(1) if orgn_m else None,
+            "port_of_discharge": dest_m.group(1) if dest_m else None,
+            "volume": volume,
+            "vessel": flight_m.group(1).rstrip("/") if flight_m else None,
+            "container_no": "N/A",
+        }
+    else:
+        # Format A：出口 海運
+        etd_m = _KH05_ETD_RE.search(cleaned)
+        eta_m = _KH05_ETA_RE.search(cleaned)
+        bl_m = _KH05_BL_NO_RE.search(cleaned)
+        vessel_m = _KH05_VESSEL_RE.search(cleaned)
+        weight_m = _KH05_WEIGHT_RE.search(cleaned)
+        measure_m = _KH05_MEASUREMENT_RE.search(cleaned)
+        pol_pod_m = _KH05_POL_POD_RE.search(cleaned)
+        containers = _KH05_CONTAINER_RE.findall(cleaned)
+        volume = (f"{weight_m.group(1)} / {measure_m.group(1)} CBM"
+                  if weight_m and measure_m else (weight_m.group(1) if weight_m else
+                  (f"{measure_m.group(1)} CBM" if measure_m else None)))
+        header_extra = {
+            "arrive_date": _format_date_en(*eta_m.groups()) if eta_m else None,
+            "onboard_date": _format_date_en(*etd_m.groups()) if etd_m else None,
+            "bl_no": bl_m.group(1) if bl_m else None,
+            "mbl_no": "N/A",
+            "port_of_loading": pol_pod_m.group(1) if pol_pod_m else None,
+            "port_of_discharge": pol_pod_m.group(2) if pol_pod_m else None,
+            "volume": volume,
+            "vessel": vessel_m.group(1).strip() if vessel_m else None,
+            "container_no": ", ".join(containers) if containers else "N/A",
+        }
+
+    header = {
+        "invoice_no": no_m.group(1) if no_m else None,
+        "invoice_date": _format_date_en(*date_m.groups()) if date_m else None,
+        "supplier": "DOLPHIN INTERNATIONAL TRANSPORTATION CO.,LTD",
+        "consignee": customer_m.group(1).strip() if customer_m else None,
+        "order_no": ref_m.group(1) if ref_m else None,
+        "shipper": shipper,
+        **header_extra,
+    }
+
+    items = [{
+        "description": m.group("desc").strip(),
+        "amount": _kh05_num(m.group("amount")),
+    } for m in _KH05_ITEM_RE.finditer(cleaned)]
+
+    vat_m = _KH05_VAT_RE.search(cleaned)
+    if vat_m:
+        vat_val = _kh05_num(vat_m.group(1)) if vat_m.group(1) else 0.0
+        items.append({"description": "VAT 10%", "amount": "N/A", "vat": vat_val})
+
+    return {"header": {}, "items": [{**header, **it} for it in (items or [{}])]}
+
+
+def _kh05_usd_totals(text: str, which: str):
+    if "STATEMENT OF ACCOUNT" in text.upper():
+        return None
+    cleaned = _kh05_clean(text)
+    m = _KH05_TOTAL_RE.search(cleaned) if which == "net" else _KH05_GRAND_TOTAL_RE.search(cleaned)
+    return _kh05_num(m.group(1)) if m else None
+
+
+register_supplier(
+    "KH05_USD", "DOLPHIN INTERNATIONAL TRANSPORTATION CO.,LTD",
+    detect_kh05_usd, parse_kh05_usd,
+    extract_total=lambda t: _kh05_usd_totals(t, "net"),
+    extract_grand_total=lambda t: _kh05_usd_totals(t, "gross"),
 )
