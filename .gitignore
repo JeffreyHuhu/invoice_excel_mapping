@@ -37,7 +37,7 @@ test_samples/CONG_THANH/sample4.xlsx
 test_samples/CONG_THANH/sample4_ref.xlsx
 test_samples/MAERSK/sample5.pdf
 test_samples/MAERSK/sample5_ref.xlsx
-test_samples/KH01/
+test_samples/KH01_OPL_USD/
 test_samples/PUTRA_SEJAHTERA_SENTOSA/sample9.xlsx
 test_samples/PUTRA_SEJAHTERA_SENTOSA/sample9_ref.xlsx
 test_samples/PUTRA_SEJAHTERA_SENTOSA/sample10.xlsx
@@ -49,7 +49,6 @@ test_samples/ORIENTAL_USD/sample14.xlsx
 test_samples/ORIENTAL_USD/sample14_ref.xlsx
 test_samples/ORIENTAL_MULTIMODAL/
 test_samples/CH03/
-test_samples/REIMBURSEMENT/
 test_samples/MM01/
 test_samples/YUSEN/
 test_samples/HANDAL/
