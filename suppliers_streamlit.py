@@ -8,9 +8,10 @@ suppliers_streamlit.py
   - suppliers_cambodia_streamlit.py：柬埔寨供應商 (KH01~)
   - suppliers_china_streamlit.py：中國供應商 (CH01~)
   - suppliers_myanmar_streamlit.py：緬甸供應商 (MM01~)
+  - suppliers_bangladesh_streamlit.py：孟加拉供應商 (BD01~)
   - suppliers_common_streamlit.py：跨國共用小工具
 
-日後新增國家 (孟加拉) 時：
+日後新增國家時：
   1. 建一支新檔案 suppliers_<country>_streamlit.py (仿照印尼/越南的寫法，
      最後一樣用 register_supplier() 註冊)。
   2. 在這支檔案最上面加一行
@@ -29,6 +30,7 @@ import suppliers_vietnam_streamlit  # noqa: F401  (觸發越南供應商 registe
 import suppliers_cambodia_streamlit  # noqa: F401  (觸發柬埔寨供應商 register_supplier())
 import suppliers_china_streamlit  # noqa: F401  (觸發中國供應商 register_supplier())
 import suppliers_myanmar_streamlit  # noqa: F401  (觸發緬甸供應商 register_supplier())
+import suppliers_bangladesh_streamlit  # noqa: F401  (觸發孟加拉供應商 register_supplier())
 
 # ===========================================================================
 # 供應商編號 (依進度管控的 Top 供應商清單)
@@ -105,12 +107,21 @@ SUPPLIER_NUMBERS = {
     "YUSEN": ("VN20", "100007349", "CHI NHÁNH CÔNG TY TNHH YUSEN LOGISTICS (VIỆTNAM) TẠI THÀNH PHỐ HỒ CHÍ MINH"),
     # 柬埔寨/中國/緬甸廠商代號來源：Desktop\辨識專案\
     # 「261216彙總各區物流費用 1.xlsx」各區分頁 (使用者 2026-12-24 提供)。
-    # 柬埔寨：KH01 跟 REIMBURSEMENT 是同一家公司 (柬分頁序號 1)
-    "KH01": ("KH01", "100020527", "ORIENTAL LOGISTICS & DISTRIBUTION (CAMBODIA) CO., LTD"),
-    "REIMBURSEMENT": ("KH01", "100020527", "ORIENTAL LOGISTICS & DISTRIBUTION (CAMBODIA) CO., LTD"),
+    # 柬埔寨排名第 1 家 (柬分頁序號 1)。KH01_OPL_USD 原本拆成 KH01/
+    # REIMBURSEMENT 兩個供應商代號，2026-12-25 合併成一個 (兩種抬頭同一家公司)。
+    "KH01_OPL_USD": ("KH01", "100020527", "ORIENTAL LOGISTICS & DISTRIBUTION (CAMBODIA) CO., LTD"),
+    # 柬埔寨 1-9 月未稅合計排名第 4 家：DHL Express Cambodia ltd. (廠商代號
+    # 100020228)；KH04 是代墊款單 (KHR)、KH04_USD 是 TAX INVOICE (USD)，
+    # 同一家公司依幣別分兩個供應商代號 (使用者 2026-12-25 指定)。
+    "KH04": ("KH04", "100020228", "DHL Express (Cambodia) Ltd."),
+    "KH04_USD": ("KH04", "100020228", "DHL Express (Cambodia) Ltd."),
     # 柬埔寨 1-9 月未稅合計排名第 6 家：DOLPHIN INTERNATIONAL TRANSPORTATION
     # CO.,LTD (廠商代號 100032453)，只有美金帳單 (使用者 2026-12-25 指定代號加 _USD)。
     "KH05_USD": ("KH05", "100032453", "DOLPHIN INTERNATIONAL TRANSPORTATION CO.,LTD"),
+    # 不在柬埔寨 TOP 名單，先編號 KH100 (使用者 2026-12-25 指定)；只有美金帳單。
+    # 跟 KH04 DHL Express (Cambodia) 是不同公司，廠商代號待補 (目前沒有可靠
+    # 來源，不要編造)。
+    "KH100_USD": ("KH100", "", "DHL Logistics (Cambodia) Ltd"),
     # 中國 (中國分頁序號依該分頁「序號」欄)
     "CH01": ("CH01", "100026993", "SALEM LOGISTICS CO LTD"),
     "CH02": ("CH02", "100032588", "寧波市揚帆物流有限公司深圳分公司"),
@@ -138,6 +149,8 @@ SUPPLIER_NUMBERS = {
     # 工作表序號 10：Hutchison Logistics Myanmar Company Ltd. 的
     # INVOICE/DEBIT NOTE 掃描檔 (2026-12-24 建立)
     "MM10": ("MM10", "100023993", "Hutchison Logistics Myanmar Company Ltd."),
+    # 孟加拉 (代號依 1224 資料夾名稱「BDxx-廠商代號-公司名」，使用者 2026-12-26 指定)
+    "BD01_RAZIA": ("BD01", "100021062", "Razia Trade International (Pvt) Ltd."),
 }
 
 for _key, (_number, _vendor_code, _name) in SUPPLIER_NUMBERS.items():
