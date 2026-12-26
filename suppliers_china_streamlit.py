@@ -2021,3 +2021,221 @@ register_supplier(
     detect_ch26, None,
     sheet_parse=parse_ch26_sheets, sheet_totals=ch26_sheet_totals,
 )
+
+
+# ============================================================
+# CH01-均輝 / CH02-萬碩：共用「寶成上高請款明細」寬表範本
+# 表頭欄名有錯位 (使用者已確認)，不可依位置信任表頭文字。
+# 定位邏輯：逐列掃描找「貨代名稱」欄 (均輝/均辉、万硕/萬碩二字)，
+# 以該欄索引 j 往左定位 CHARGE_AMOUNT/稅費/幣別/匯率/人民幣金額；
+# 其餘欄位 (MAWB/HOUSE B/L/FLIGHT/FROM/TO/CBM/KG/date/CHARGE ITEM/
+# CHARGE CODE) 用固定絕對欄位 (E/F/G/I/J/K/L/O/P/Q)，三份樣本驗證過
+# 不受「有無稅費欄」影響。找不到貨代名稱的列 (表頭、小計列、空白列)
+# 直接跳過，不需要另外判斷。
+# ============================================================
+
+_CH01_SUPPLIER = "均輝國際貨運代理(上海)有限公司"
+_CH02_SUPPLIER = "上海萬碩國際貨運代理有限公司"
+_CH01_NAMES = ("均輝", "均辉")
+_CH02_NAMES = ("万硕", "萬碩")
+
+
+def _ch0102_default_header(supplier: str) -> Dict:
+    return {
+        "invoice_no": "N/A", "invoice_date": "N/A", "supplier": supplier,
+        "consignee": "N/A", "order_no": "N/A", "arrive_date": "N/A", "onboard_date": "N/A",
+        "bl_no": "N/A", "mbl_no": "N/A", "port_of_loading": "N/A", "port_of_discharge": "N/A",
+        "volume": "N/A", "vessel": "N/A", "container_no": "N/A", "shipper": "N/A",
+    }
+
+
+def _ch0102_find_forwarder_col(row: list, names) -> Optional[int]:
+    for idx, val in enumerate(row):
+        if isinstance(val, str):
+            v = val.strip()
+            if v and any(n in v for n in names):
+                return idx
+    return None
+
+
+def _ch0102_has_vat_column(rows: list) -> bool:
+    """表頭提示列明確出現「税费」欄名才算有稅費欄 (CH02 10月樣本)；
+    沒有這欄的樣本 (CH01、CH02 7月樣本) 一律當沒有稅費。"""
+    for row in rows[:3]:
+        for val in row:
+            if isinstance(val, str) and val.strip() == "税费":
+                return True
+    return False
+
+
+def _ch0102_fmt_num(value) -> str:
+    """RATE 等保留原始精度的數字 (不四捨五入，只去掉浮點雜訊與多餘的 0)。"""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    s = f"{v:.6f}".rstrip("0").rstrip(".")
+    return s if s else "0"
+
+
+def _ch0102_fmt_money(value) -> str:
+    """CHARGE AMOUNT／材積等金額類數字：先四捨五入到 2 位，再去掉多餘的 0。"""
+    try:
+        v = round(float(value), 2)
+    except (TypeError, ValueError):
+        return str(value)
+    if v == int(v):
+        return str(int(v))
+    return f"{v:.2f}".rstrip("0").rstrip(".")
+
+
+def _ch0102_date(value) -> Optional[str]:
+    """date 欄三種來源都要接住：CH01 是 Excel 序列數字，
+    CH02 是 yyyymmdd 整數，calamine 偶爾也會直接給日期物件。"""
+    if value in (None, ""):
+        return None
+    if hasattr(value, "year") and hasattr(value, "month") and hasattr(value, "day"):
+        return _format_date_en(value.day, value.month, value.year)
+    num = _ch25_num(value)
+    if num is None:
+        return None
+    if num >= 19000101:
+        s = str(int(num))
+        if len(s) == 8:
+            try:
+                return _format_date_en(int(s[6:8]), int(s[4:6]), int(s[:4]))
+            except ValueError:
+                return None
+    d = datetime(1899, 12, 30) + timedelta(days=num)
+    return _format_date_en(d.day, d.month, d.year)
+
+
+def _ch0102_fmt_vol(value) -> str:
+    """材積數字 (CBM/KG) 要留到小數 3 位，不能跟金額一樣只留 2 位
+    (曾經把 5.564 CBM 四捨五入成 5.56，對不到正確答案)。"""
+    v = round(float(value), 3)
+    if v == int(v):
+        return str(int(v))
+    return f"{v:.3f}".rstrip("0").rstrip(".")
+
+
+def _ch0102_volume(cbm, kg) -> str:
+    kg_num = _ch25_num(kg)
+    cbm_num = _ch25_num(cbm)
+    if cbm_num:
+        return f"{_ch0102_fmt_vol(cbm_num)} CBM / {_ch0102_fmt_vol(kg_num or 0)} KG"
+    if kg_num is not None:
+        return f"{_ch0102_fmt_vol(kg_num)} KG"
+    return "N/A"
+
+
+def _ch0102_parse_rows(rows: list, names, has_vat: bool, use_cbm: bool, use_vessel: bool):
+    items = []
+    for row in rows:
+        j = _ch0102_find_forwarder_col(row, names)
+        if j is None or j < (5 if has_vat else 4):
+            continue
+        rate = _ch25_num(_ch26_cell(row, j - 2)) or 1.0
+        rmb_amount = _ch25_num(_ch26_cell(row, j - 1))
+        if rmb_amount is None:
+            continue
+        if has_vat:
+            charge_amount = _ch25_num(_ch26_cell(row, j - 5))
+            tax = _ch25_num(_ch26_cell(row, j - 4))
+        else:
+            charge_amount = _ch25_num(_ch26_cell(row, j - 4))
+            tax = None
+        currency = str(_ch26_cell(row, j - 3) or "RMB").strip()
+        charge_item = str(_ch26_cell(row, 15) or "").strip()
+        charge_code = str(_ch26_cell(row, 16) or "").strip()
+        desc = f"{charge_item} {charge_code}".strip() if charge_code else charge_item
+        if currency.upper() != "RMB" and charge_amount is not None:
+            desc = f"{desc}（{currency.upper()} {_ch0102_fmt_money(charge_amount)} × {_ch0102_fmt_num(rate)}）"
+        if tax:
+            vat = round(tax * rate, 2)
+            amount = round(rmb_amount - vat, 2)
+        else:
+            vat = None
+            amount = round(rmb_amount, 2)
+        mbl = _ch26_cell(row, 4)
+        bl = _ch26_cell(row, 5)
+        vessel = _ch26_cell(row, 6) if use_vessel else None
+        pol = _ch26_cell(row, 8)
+        pod = _ch26_cell(row, 9)
+        arrive_date = _ch0102_date(_ch26_cell(row, 14))
+        volume = _ch0102_volume(_ch26_cell(row, 10) if use_cbm else None, _ch26_cell(row, 11))
+        items.append({
+            "description": desc,
+            "amount": amount,
+            "vat": vat,
+            "arrive_date": arrive_date or "N/A",
+            "bl_no": str(bl).strip() if bl else "N/A",
+            "mbl_no": str(mbl).strip() if mbl else "N/A",
+            "vessel": str(vessel).strip() if vessel else "N/A",
+            "port_of_loading": str(pol).strip() if pol else "N/A",
+            "port_of_discharge": str(pod).strip() if pod else "N/A",
+            "volume": volume,
+        })
+    return items
+
+
+def detect_ch01(text: str) -> bool:
+    return any(n in text for n in _CH01_NAMES)
+
+
+def detect_ch02(text: str) -> bool:
+    return any(n in text for n in _CH02_NAMES)
+
+
+def parse_ch01_sheets(book) -> List[Dict]:
+    groups = []
+    for _name, rows in book.sheets:
+        items = _ch0102_parse_rows(rows, _CH01_NAMES, has_vat=False, use_cbm=False, use_vessel=True)
+        if items:
+            groups.append({"header": _ch0102_default_header(_CH01_SUPPLIER), "items": items})
+    return groups
+
+
+def ch01_sheet_totals(book) -> List[Dict]:
+    """每票最後一列只有人民幣金額的小計列；加總所有小計列當整份檔案的
+    金額稽核基準 (沒有發票層級的 invoice_no，只能用整份檔案稽核)。"""
+    entries = []
+    for name, rows in book.sheets:
+        total = 0.0
+        found = False
+        for row in rows:
+            j = _ch0102_find_forwarder_col(row, _CH01_NAMES)
+            if j is not None:
+                continue
+            for val in row:
+                num = _ch25_num(val)
+                if num:
+                    total += num
+                    found = True
+                    break
+        if found:
+            entries.append({"invoice_no": None, "sheet": name, "total": round(total, 2)})
+    return entries
+
+
+def parse_ch02_sheets(book) -> List[Dict]:
+    groups = []
+    for _name, rows in book.sheets:
+        has_vat = _ch0102_has_vat_column(rows)
+        items = _ch0102_parse_rows(rows, _CH02_NAMES, has_vat=has_vat, use_cbm=True, use_vessel=False)
+        if items:
+            groups.append({"header": _ch0102_default_header(_CH02_SUPPLIER), "items": items})
+    return groups
+
+
+register_supplier(
+    "CH01", _CH01_SUPPLIER,
+    detect_ch01, None,
+    sheet_parse=parse_ch01_sheets, sheet_totals=ch01_sheet_totals,
+)
+
+register_supplier(
+    "CH02", _CH02_SUPPLIER,
+    detect_ch02, None,
+    sheet_parse=parse_ch02_sheets,
+)
