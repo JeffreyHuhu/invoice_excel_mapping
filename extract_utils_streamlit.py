@@ -94,8 +94,8 @@ ITEM_FIELD_CODES: List[str] = ["description", "amount", "vat"]
 # 但實際是同一種費用的品名合併成統一寫法，避免同一種費用在報表上四散成好幾種
 # 名稱 (使用者 2026-12-04 要求：轉檔當下就合併，不要等到彙總報表才處理)。
 # {供應商 KEY: {原始品名 (match 到 PDF 文字的那個值): 合併後的品名}}。
-# 跨供應商通用的機制，但資料逐家累積，目前只有 KH01/REIMBURSEMENT (柬埔寨
-# Oriental 物流，兩個 KEY 是同一家公司) 有對照表；沒有列在這裡的供應商/品名
+# 跨供應商通用的機制，但資料逐家累積，目前只有 KH01_OPL_USD (柬埔寨
+# Oriental 物流) 有對照表；沒有列在這裡的供應商/品名
 # 完全不受影響。刻意不合併同一張帳單上會「同時出現」的不同費用，例如
 # KH01 的 "DOCUMENT FEE" 跟 "DOCUMENT (B/L) FEE" 是兩筆不同費用，不合併；
 # 柬埔寨端跟 VN (越南過境) 端的同類費用也刻意分開 (不同路段的費用)。
@@ -315,8 +315,7 @@ _MM02_DESC_ALIASES = {
     "FUEL SURCHARGE(DONGSHIN)": "FUEL SURCHARGE",
 }
 DESCRIPTION_ALIASES: Dict[str, Dict[str, str]] = {
-    "KH01": _KH01_DESC_ALIASES,
-    "REIMBURSEMENT": _KH01_DESC_ALIASES,
+    "KH01_OPL_USD": _KH01_DESC_ALIASES,
     "YJE_TATA": _TATA_DESC_ALIASES,
     "HANDAL": _HANDAL_DESC_ALIASES,
     "YUSEN": _YUSEN_DESC_ALIASES,
@@ -2760,10 +2759,14 @@ def parse_invoice_pdf(pdf_path: str, supplier_key: Optional[str] = None,
         entry = SUPPLIER_REGISTRY.get(key) if key else None
         book = read_spreadsheet(pdf_path)
         if entry and entry.get("sheet_parse"):
+            # 這家供應商辨識得出來：sheet_parse() 真的回傳 0 筆時 (例如
+            # KH02-HMH_USD 的 OFFICIAL RECEIPT，付款收據不是供應商帳單、
+            # 使用者規定不轉任何費用列) 就是正確答案，不要補一筆假的空白列；
+            # 「整份檔案辨識不出供應商」才需要下面 else 分支的空白列提示。
             rows = [row for parsed in entry["sheet_parse"](book)
                     for row in expand_to_rows(parsed)]
         else:
-            rows = []
+            rows = expand_to_rows({"header": {}, "items": [{}]})
         # 帳單內沒有客戶名稱時，用檔名裡的寶成廠別補 (使用者 2026-10-27：
         # "POU HUNG 09-26 … .xlsx" -> POU HUNG)
         customer = _consignee_from_filename(pdf_path)
@@ -2771,7 +2774,6 @@ def parse_invoice_pdf(pdf_path: str, supplier_key: Optional[str] = None,
             for row in rows:
                 if row.get("consignee") in (None, "", NA):
                     row["consignee"] = customer
-        rows = rows or expand_to_rows({"header": {}, "items": [{}]})
         book_text = "\n".join(sheet_text(name, sheet_rows) for name, sheet_rows in book.sheets)
         _fill_missing_invoice_date(rows, pdf_path, book_text)
         _normalize_descriptions(key, rows)
@@ -3832,7 +3834,12 @@ def find_best_extraction(
             _normalize_descriptions(key, rows)
         detected_key = detected_key or key
 
-        has_ref = reference_rows is not None and not reference_rows.empty
+        # 正確答案 Excel 存在但 0 列 (例如 KH02-HMH_USD 的 OFFICIAL RECEIPT：
+        # 付款收據不是供應商帳單，正確答案就是不轉出任何費用列) 也算「有
+        # 正確答案」，走下面的逐欄比對 (compare_rows()/compare_multi_invoice_rows()
+        # 兩者都會在 0 列時回傳 []，compute_accuracy([]) = 1.0)，不要退回
+        # quality_score() 的資料完整度分數 (那樣永遠到不了 100%)。
+        has_ref = reference_rows is not None
         if has_ref:
             results = compare_multi_invoice_rows(rows, reference_rows) if is_multi \
                 else compare_rows(rows, reference_rows)
