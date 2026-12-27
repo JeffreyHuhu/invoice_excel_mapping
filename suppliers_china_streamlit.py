@@ -3830,3 +3830,227 @@ register_supplier(
     detect_ch09_usd, None,
     sheet_parse=parse_ch09_sheets,
 )
+
+
+# ---------------------------------------------------------------------------
+# CH15-德迅：德迅（中國）貨運代理有限公司 (RMB)。2 種 Excel 格式：
+#   格式 A：上高增值税月结清单 (只轉 Sheet1，Sheet2/3 是分拆副本不轉)。
+#   格式 B：YS 运输／拖车费 月结清单 (「运输费用」「拖车费用」兩個工作表)。
+# ---------------------------------------------------------------------------
+
+_CH15_SUPPLIER = "德迅（中國）貨運代理有限公司"
+# 格式 B 的 ACCOUNT FULL NAME 欄印英文拼音，已知值照對帳單抬頭補回中文全名
+_CH15_CONSIGNEE_FIX = {
+    "SHANGGAOYISENINDUSTRYCO.,LTD.": "上高裕盛工业有限公司",
+}
+
+
+def detect_ch15(text: str) -> bool:
+    return "德迅" in text or "info.shanghai@kuehne-nagel.com" in text
+
+
+def _ch15_default_header(**overrides) -> Dict:
+    header = {
+        "invoice_no": "N/A", "invoice_date": "N/A", "supplier": _CH15_SUPPLIER,
+        "consignee": "N/A", "order_no": "N/A", "arrive_date": "N/A", "onboard_date": "N/A",
+        "bl_no": "N/A", "mbl_no": "N/A", "port_of_loading": "N/A", "port_of_discharge": "N/A",
+        "volume": "N/A", "vessel": "N/A", "container_no": "N/A", "shipper": "N/A",
+    }
+    header.update(overrides)
+    return header
+
+
+def _ch15_consignee(value) -> str:
+    if value in (None, ""):
+        return "N/A"
+    text = re.sub(r"\s+", "", str(value)).strip()
+    fixed = _CH15_CONSIGNEE_FIX.get(text.upper())
+    if fixed:
+        return fixed
+    m = re.search(r"(.+?有限公司)", str(value))
+    return m.group(1) if m else str(value).strip()
+
+
+def _ch15_bl(value) -> str:
+    if value in (None, ""):
+        return "N/A"
+    if isinstance(value, float) and value == int(value):
+        return str(int(value))
+    return str(value).strip()
+
+
+# --- 格式 A：上高增值税月结清单 (Sheet1) -------------------------------------
+
+_CH15A_FEE_COLS = ("CCAM", "卸货费", "报关费", "查验费")
+_CH15A_CCAM_LABEL = "代理中国海关舱单申报费（CCAM）"
+
+
+def _ch15a_cols(header_row: list) -> Optional[Dict[str, int]]:
+    cols: Dict[str, int] = {}
+    for idx, val in enumerate(header_row):
+        name = str(val).strip() if val not in (None, "") else ""
+        if name in ("ACCOUNT FULL NAME", "ITEM DATE", "ITEM NUMBER", "KN NO", "SO", "关单号",
+                    "CBM", "CCAM", "卸货费", "报关费", "查验费", "税率", "charge code"):
+            cols[name] = idx
+    return cols if "ITEM NUMBER" in cols and "ITEM DATE" in cols else None
+
+
+def _ch15a_date(value) -> Optional[str]:
+    if isinstance(value, str):
+        m = re.match(r"^(\d{4})\.(\d{1,2})\.(\d{1,2})$", value.strip())
+        if m:
+            return _format_date_en(m.group(3), m.group(2), m.group(1))
+    return _ch09_date(value)
+
+
+def _ch15a_parse(rows: List[list]) -> Optional[Dict]:
+    header_idx = None
+    cols = None
+    for i, row in enumerate(rows[:15]):
+        found = _ch15a_cols(row)
+        if found:
+            header_idx, cols = i, found
+            break
+    if cols is None:
+        return None
+    consignee = "N/A"
+    items: List[Dict] = []
+    for row in rows[header_idx + 1:]:
+        if not row:
+            continue
+        invoice_no = _ch26_cell(row, cols.get("ITEM NUMBER"))
+        invoice_date = _ch15a_date(_ch26_cell(row, cols.get("ITEM DATE")))
+        if not invoice_no or invoice_date is None:
+            continue
+        if consignee == "N/A":
+            consignee = _ch15_consignee(_ch26_cell(row, cols.get("ACCOUNT FULL NAME")))
+        charge_code = _ch26_cell(row, cols.get("charge code"))
+        suffix = f"（charge code {charge_code}）" if charge_code not in (None, "") else ""
+        common = {
+            "invoice_no": str(invoice_no).strip(), "invoice_date": invoice_date,
+            "order_no": str(_ch26_cell(row, cols.get("SO")) or "N/A"),
+            "bl_no": _ch15_bl(_ch26_cell(row, cols.get("KN NO"))),
+            "mbl_no": str(_ch26_cell(row, cols.get("关单号")) or "N/A").strip(),
+            "volume": (f"{_ch06_fmt_num(round(_ch25_num(_ch26_cell(row, cols['CBM'])) or 0, 2))} CBM"
+                       if "CBM" in cols and _ch26_cell(row, cols["CBM"]) not in (None, "") else "N/A"),
+        }
+        fees = []
+        for fname in _CH15A_FEE_COLS:
+            if fname not in cols:
+                continue
+            amount = _ch25_num(_ch26_cell(row, cols[fname]))
+            if amount:
+                label = _CH15A_CCAM_LABEL if fname == "CCAM" else fname
+                fees.append((f"{label}{suffix}", amount))
+        if not fees:
+            continue
+        if len(fees) == 1:
+            vat = _ch25_num(_ch26_cell(row, cols.get("税率")))
+            desc, amount = fees[0]
+            items.append({**common, "description": desc, "amount": round(amount, 2),
+                          "vat": round(vat, 2) if vat else None})
+        else:
+            for desc, amount in fees:
+                items.append({**common, "description": desc, "amount": round(amount, 2), "vat": None})
+            vat = _ch25_num(_ch26_cell(row, cols.get("税率")))
+            if vat:
+                items.append({**common,
+                              "description": f"VAT {_ch06_fmt_num(round(vat, 2))}（本列 {len(fees)} 項費用合計稅額）",
+                              "amount": 0, "vat": round(vat, 2)})
+    if not items:
+        return None
+    return {"header": _ch15_default_header(consignee=consignee), "items": items}
+
+
+# --- 格式 B：YS 运输／拖车费 月结清单 ----------------------------------------
+
+_CH15B_FEE_NAMES = {
+    "CNY": "运费（欄名 CNY）",
+    "装卸费": "装卸费",
+    "重箱费": "重箱费",
+    "公路运输费用": "公路运输费用",
+    "报关费300": "报关费300",
+}
+
+
+def _ch15b_cols(header_row: list) -> Optional[Dict[str, int]]:
+    cols: Dict[str, int] = {}
+    for idx, val in enumerate(header_row):
+        name = str(val).strip() if val not in (None, "") else ""
+        if name in ("ACCOUNT FULL NAME", "KN NO", "关单号", "SO", "备注", "CBM") or name in _CH15B_FEE_NAMES:
+            cols[name] = idx
+    return cols if "ACCOUNT FULL NAME" in cols and "SO" in cols else None
+
+
+def _ch15b_parse_sheet(sheet_name: str, rows: List[list]) -> Optional[Dict]:
+    header_idx = None
+    cols = None
+    for i, row in enumerate(rows[:15]):
+        found = _ch15b_cols(row)
+        if found:
+            header_idx, cols = i, found
+            break
+    if cols is None:
+        return None
+    consignee = "N/A"
+    items: List[Dict] = []
+    fee_total = 0.0
+    for row in rows[header_idx + 1:]:
+        if not row:
+            continue
+        so_val = _ch26_cell(row, cols.get("SO"))
+        account = _ch26_cell(row, cols.get("ACCOUNT FULL NAME"))
+        if not so_val or not account:
+            continue
+        if consignee == "N/A":
+            consignee = _ch15_consignee(account)
+        common = {
+            "order_no": str(so_val).strip(),
+            "bl_no": _ch15_bl(_ch26_cell(row, cols.get("KN NO"))),
+            "mbl_no": str(_ch26_cell(row, cols.get("关单号")) or "N/A").strip(),
+            "container_no": str(_ch26_cell(row, cols.get("备注")) or "N/A").strip(),
+            "volume": (f"{_ch06_fmt_num(round(_ch25_num(_ch26_cell(row, cols['CBM'])) or 0, 2))} CBM"
+                       if "CBM" in cols and _ch26_cell(row, cols["CBM"]) not in (None, "") else "N/A"),
+        }
+        for col_name, label in _CH15B_FEE_NAMES.items():
+            if col_name not in cols:
+                continue
+            amount = _ch25_num(_ch26_cell(row, cols[col_name]))
+            if amount:
+                items.append({**common, "description": f"{label}（{sheet_name}）",
+                              "amount": round(amount, 2), "vat": None})
+                fee_total += amount
+    # 表尾只有合計稅額 (沒有逐列稅額欄) 時，另加 1 列 VAT
+    for row in rows:
+        for i, cell in enumerate(row):
+            if isinstance(cell, str) and _ch06_norm(cell) == "VAT":
+                vat = _ch25_num(_ch26_cell(row, i + 1))
+                if vat:
+                    items.append({"description": f"VAT（表尾稅額）（{sheet_name}）",
+                                  "amount": 0, "vat": round(vat, 2)})
+    if not items:
+        return None
+    return {"header": _ch15_default_header(consignee=consignee), "items": items}
+
+
+def parse_ch15_sheets(book) -> List[Dict]:
+    sheet_names = {n for n, _ in book.sheets}
+    if "运输费用" in sheet_names or "拖车费用" in sheet_names:
+        groups = []
+        for name, rows in book.sheets:
+            parsed = _ch15b_parse_sheet(name, rows)
+            if parsed:
+                groups.append(parsed)
+        return groups
+    for name, rows in book.sheets:
+        if name == "Sheet1":
+            parsed = _ch15a_parse(rows)
+            return [parsed] if parsed else []
+    return []
+
+
+register_supplier(
+    "CH15", _CH15_SUPPLIER,
+    detect_ch15, None,
+    sheet_parse=parse_ch15_sheets,
+)
