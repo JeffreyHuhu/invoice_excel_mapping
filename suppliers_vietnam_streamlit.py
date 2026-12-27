@@ -4098,6 +4098,19 @@ def detect_trans_wagon(text: str) -> bool:
     # CHITTAGONG」組合排除 (2026-12-26)。
     if "FREIGHT INVOICE" in upper and "CHITTAGONG" in upper:
         return False
+    # 中國 CH05-TRANS WAGON_HKD "TRANS WAGON INT'L (HK) CO.,LTD" 進口雜費 INVOICE
+    # 也含 "TRANS WAGON" 字樣，但不是這裡的越南供應商；用這份帳單獨有的
+    # "INV DATE:" 標籤 (越南供應商沒有這個寫法) 排除 (2026-12-28)。
+    if "INV DATE:" in upper:
+        return False
+    # 中國 CH05-TRANS WAGON_USD 同一家貨代還有另外 3 種版型 (請款明細匯總表/
+    # FREIGHT INVOICE/STATEMENT+INVOICE 工作表)，也都含 "TRANS WAGON" 字樣；
+    # 其中 FREIGHT INVOICE 那份 PDF 字型把英文詞組間距壓成 0 (讀出來變成
+    # "TRANSWAGONINT'L(HK)CO.,LTD" 黏在一起)，排除時要先去空白再比對這家
+    # 貨代唯一會印的公司全名片段 "TRANS WAGON INT'L (HK)" (2026-12-28)。
+    nospace_upper = re.sub(r"\s+", "", upper).replace("\u2019", "'")
+    if "TRANSWAGONINT'L(HK)" in nospace_upper:
+        return False
     norm = _vt_norm(text)
     has_symbol = re.search(r"\b\dC\d{2}TYY\b", text) is not None
     return "TRANS WAGON" in upper or (

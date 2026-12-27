@@ -1272,6 +1272,11 @@ _CH23_SUPPLIER = "裕元物流有限公司 Yue Yuen Logistics Limited"
 
 
 def detect_ch23(text: str) -> bool:
+    # CH05-TRANS WAGON_USD 格式 3 (STATEMENT+INVOICE 工作表) 的 "C/O YUE YUEN
+    # LOGISTICS LIMITED" 只是裕元集團當 CONSIGNEE 的地址行，帳單本身是
+    # TRANS WAGON 這家貨代開的，不是 CH23 自己的帳單 (2026-12-28)。
+    if "TRANS WAGON" in text.upper():
+        return False
     return "裕元物流有限公司" in text or "YUE YUEN LOGISTICS LIMITED" in text.upper()
 
 
@@ -2498,4 +2503,1330 @@ register_supplier(
     detect_ch03, parse_ch03,
     extract_total=_ch03_total,
     page_text=_ch03_pages,
+)
+
+
+# ============================================================
+# CH04-中资富华：中资富华实业有限公司 (Excel only，RMB，3 種格式)
+# 格式 A：成品鞋運輸費對帳單 (裕元安福 出口/內銷)，單一寬表工作表。
+# 格式 B：進口運輸&代墊賬單 (裕元安福 進口)，多工作表：總表 (有「工作号」
+#   表頭，不轉，只用來對應報關單號→工作號/進口日期) + 明細區塊 (每個
+#   「报关单号」開始 1 個區塊，轉)。
+# 格式 C：上高出口請款明細 (上高裕盛 出口)，只轉「上高」工作表 (「明細」
+#   是彙總查核用，不轉)。
+# 用工作表名稱/內容判斷格式：有「上高」工作表 → C；有「工作号」表頭的
+# 工作表 → B；否則 → A。
+# ============================================================
+
+_CH04_CONSIGNEE_A = "裕元（安福）制鞋有限公司"
+_CH04_CONSIGNEE_C = "上高裕盛工业有限公司"
+_CH04_SUPPLIER_DEFAULT = "中资富华实业有限公司"
+
+_CH04_MONTH_RE = re.compile(r"(\d{4})年(\d{1,2})月")
+_CH04_SUPPLIER_LABEL_RE = re.compile(r"供[应應]商名[称稱][:：]\s*(.+)")
+
+
+def detect_ch04(text: str) -> bool:
+    return "中资富华" in text or "中資富華" in text
+
+
+def _ch04_default_header(supplier: str, consignee: str) -> Dict:
+    return {
+        "invoice_no": "N/A", "invoice_date": "N/A", "supplier": supplier,
+        "consignee": consignee, "order_no": "N/A", "arrive_date": "N/A", "onboard_date": "N/A",
+        "bl_no": "N/A", "mbl_no": "N/A", "port_of_loading": "N/A", "port_of_discharge": "N/A",
+        "volume": "N/A", "vessel": "N/A", "container_no": "N/A", "shipper": "N/A",
+    }
+
+
+def _ch04_fmt_num(value) -> str:
+    """整數欄 (箱數/雙數) 去掉多餘小數點。"""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return str(int(v)) if v == int(v) else f"{v:g}"
+
+
+def _ch04_fmt_cbm(value) -> str:
+    v = round(float(value), 2)
+    if v == int(v):
+        return str(int(v))
+    return f"{v:.2f}".rstrip("0").rstrip(".")
+
+
+# ---- 格式 A：成品鞋運輸費對帳單 -------------------------------------
+# 表頭欄名可能錯位 (新版多一欄「燃油附加費」、舊版多一個空白欄)，一律用
+# 欄名掃描定位，不依賴固定欄位索引。車牌欄 (新版才有) 沒有表頭文字，固定
+# 在兩個「備注」欄之後 1 欄。
+_CH04_A_COLS = ("日期", "始發地", "目的地", "名稱", "箱數", "雙數", "運費", "卸貨费", "接駁費", "燃油附加費")
+
+
+def _ch04_a_header_cols(header_row: list):
+    cols: Dict[str, int] = {}
+    note_idxs: List[int] = []
+    for idx, val in enumerate(header_row):
+        name = str(val).strip() if val not in (None, "") else ""
+        if not name:
+            continue
+        if name == "備注":
+            note_idxs.append(idx)
+        elif name in _CH04_A_COLS and name not in cols:
+            cols[name] = idx
+    if "日期" not in cols or "運費" not in cols:
+        return None
+    return cols, note_idxs
+
+
+def _ch04_a_is_footer(first_cell) -> bool:
+    text = str(first_cell or "").strip()
+    return text.startswith("合計") or text == "稅金合計" or ("請款" in text and "合計" in text)
+
+
+def _ch04_month_last_day(title) -> Optional[str]:
+    m = _CH04_MONTH_RE.search(str(title or ""))
+    if not m:
+        return None
+    year, month = int(m.group(1)), int(m.group(2))
+    last_day = calendar.monthrange(year, month)[1]
+    return _format_date_en(last_day, month, year)
+
+
+def _ch04_a_parse_sheet(rows: list) -> Optional[Dict]:
+    header_idx = None
+    cols = None
+    note_idxs: List[int] = []
+    for i, row in enumerate(rows):
+        found = _ch04_a_header_cols(row) if row else None
+        if found:
+            cols, note_idxs = found
+            header_idx = i
+            break
+    if cols is None:
+        return None
+    supplier = _CH04_SUPPLIER_DEFAULT
+    title = rows[0][0] if rows and rows[0] else None
+    for row in rows[:header_idx]:
+        if row and row[0]:
+            m = _CH04_SUPPLIER_LABEL_RE.match(str(row[0]).strip())
+            if m:
+                supplier = m.group(1).strip()
+    invoice_date = _ch04_month_last_day(title) or "N/A"
+    fee_cols = [n for n in ("運費", "卸貨费", "接駁費", "燃油附加費") if n in cols]
+    note_col = note_idxs[0] if note_idxs else None
+    plate_col = (note_idxs[-1] + 1) if note_idxs else None
+
+    items: List[Dict] = []
+    tax_total: Optional[float] = None
+    for row in rows[header_idx + 1:]:
+        if not row or all(v in (None, "") for v in row):
+            continue
+        first = row[0]
+        if isinstance(first, str) and _ch04_a_is_footer(first):
+            if first.strip() == "稅金合計":
+                tax_total = _ch25_num(_ch26_cell(row, cols.get("箱數")))
+                if tax_total is None:
+                    for val in row[1:]:
+                        num = _ch25_num(val)
+                        if num:
+                            tax_total = num
+                            break
+            continue
+        date_val = _ch26_cell(row, cols["日期"])
+        if date_val is None:
+            continue
+        onboard = _ch0102_date(date_val) or "N/A"
+        origin = str(_ch26_cell(row, cols.get("始發地")) or "").strip()
+        dest = str(_ch26_cell(row, cols.get("目的地")) or "").strip()
+        name_val = str(_ch26_cell(row, cols.get("名稱")) or "").strip()
+        boxes = _ch25_num(_ch26_cell(row, cols.get("箱數")))
+        pairs = _ch25_num(_ch26_cell(row, cols.get("雙數")))
+        note = str(_ch26_cell(row, note_col) or "").strip() if note_col is not None else ""
+        parts = []
+        if boxes is not None:
+            parts.append(f"{_ch04_fmt_num(boxes)} 箱")
+        if pairs is not None:
+            parts.append(f"{_ch04_fmt_num(pairs)} 雙")
+        if note:
+            parts.append(note)
+        volume = " / ".join(parts) if parts else "N/A"
+        plate = _ch26_cell(row, plate_col) if plate_col is not None else None
+        vessel = str(plate).strip() if plate else "N/A"
+        for fee_name in fee_cols:
+            amount = _ch25_num(_ch26_cell(row, cols[fee_name]))
+            if not amount:
+                continue
+            items.append({
+                "description": f"{fee_name}（{origin}-{dest} {name_val}）",
+                "amount": round(amount, 2), "vat": None,
+                "invoice_date": invoice_date, "onboard_date": onboard,
+                "port_of_loading": origin, "port_of_discharge": dest,
+                "volume": volume, "vessel": vessel,
+            })
+    if tax_total:
+        items.append({
+            "description": "稅金合計", "amount": None, "vat": round(tax_total, 2),
+            "invoice_date": invoice_date,
+        })
+    if not items:
+        return None
+    return {"header": _ch04_default_header(supplier, _CH04_CONSIGNEE_A), "items": items}
+
+
+def parse_ch04_a_sheets(book) -> List[Dict]:
+    groups = []
+    for _name, rows in book.sheets:
+        parsed = _ch04_a_parse_sheet(rows)
+        if parsed:
+            groups.append(parsed)
+    return groups
+
+
+# ---- 格式 B：進口運輸&代墊賬單 ----------------------------------------
+# 總表 (有「工作号」表頭) 不轉，只用來對應「报关单号→工作号/进口日期」；
+# 明細工作表每個「报关单号」開始 1 個區塊，區塊內固定 5 行 (报关单号/AWB/
+# MAWB-MBL/船名航次/品名)，之後是費用表 (費用名稱｜未稅金額｜[燃油附加費
+# 4%]｜[x%稅額]｜含稅金額｜[備注])，到某欄是「RMB」的小計列結束。
+# 船名航次那一行的標籤有時錯寫成「INTRA BHUM」，固定用「位置」(第 2 欄)
+# 讀值，不比對標籤文字。費用欄位 (未稅/稅額/燃油附加費/備注) 一律用欄名
+# 掃描定位 (不同明細工作表欄數不同)。
+# ============================================================
+
+_CH04_B_BLOCK_START = "报关单号"
+_CH04_B_FEE_HEADER = "费用名称"
+_CH04_B_WS_RE = re.compile(r"\s+")
+_CH04_B_FEE_LABEL_RE = re.compile(r"\s+R+MB", re.IGNORECASE)
+
+
+def _ch04_b_is_total_sheet(rows: list) -> bool:
+    for row in rows[:10]:
+        if row and str(row[0] or "").strip() == "工作号":
+            return True
+    return False
+
+
+def _ch04_b_total_map(book) -> Dict[str, Dict]:
+    mapping: Dict[str, Dict] = {}
+    for _name, rows in book.sheets:
+        if not _ch04_b_is_total_sheet(rows):
+            continue
+        header_idx = next((i for i, r in enumerate(rows) if r and str(r[0] or "").strip() == "工作号"), None)
+        if header_idx is None:
+            continue
+        header = rows[header_idx]
+        cols = {str(v).strip(): idx for idx, v in enumerate(header) if v not in (None, "")}
+        job_idx, dec_idx, date_idx = cols.get("工作号"), cols.get("报关单号"), cols.get("进口日期")
+        if job_idx is None or dec_idx is None:
+            continue
+        for row in rows[header_idx + 1:]:
+            dec = _ch26_cell(row, dec_idx)
+            job = _ch26_cell(row, job_idx)
+            if not dec or not job:
+                continue
+            key = re.sub(r"\s+", "", str(dec))
+            mapping.setdefault(key, {
+                "job_no": str(job).strip(),
+                "arrive_date": _ch0102_date(_ch26_cell(row, date_idx)) if date_idx is not None else None,
+            })
+    return mapping
+
+
+def _ch04_b_file_meta(book) -> Dict:
+    invoice_date = None
+    consignee = None
+    supplier = None
+    for _name, rows in book.sheets:
+        for row in rows[:8]:
+            if not row or row[0] in (None, ""):
+                continue
+            text = str(row[0]).strip()
+            m_date = re.match(r"Date[:：](\d{4})-(\d{1,2})-(\d{1,2})", text)
+            if m_date:
+                invoice_date = _format_date_en(int(m_date.group(3)), int(m_date.group(2)), int(m_date.group(1)))
+                continue
+            m_to = re.match(r"To[:：](.+)", text)
+            if m_to:
+                consignee = m_to.group(1).strip()
+                continue
+            if supplier is None and "有限公司" in text and ":" not in text and "：" not in text:
+                supplier = text
+        if invoice_date and consignee and supplier:
+            break
+    return {
+        "invoice_date": invoice_date or "N/A",
+        "consignee": consignee or "N/A",
+        "supplier": supplier or _CH04_SUPPLIER_DEFAULT,
+    }
+
+
+def _ch04_b_clean_desc(text) -> str:
+    return _CH04_B_WS_RE.sub(" ", str(text or "").strip())
+
+
+def _ch04_b_fee_label(desc_cleaned: str) -> str:
+    return _CH04_B_FEE_LABEL_RE.split(desc_cleaned, maxsplit=1)[0].strip()
+
+
+def _ch04_b_fee_cols(header_row: list) -> Dict[str, Optional[int]]:
+    amount_idx = vat_idx = fuel_idx = note_idx = None
+    for idx, val in enumerate(header_row):
+        if idx < 3 or val in (None, ""):
+            continue
+        name = str(val).strip()
+        if amount_idx is None and ("未税" in name or "未稅" in name):
+            amount_idx = idx
+        elif vat_idx is None and ("税额" in name or "稅額" in name):
+            vat_idx = idx
+        elif fuel_idx is None and "燃油附加" in name:
+            fuel_idx = idx
+        elif note_idx is None and name in ("备注", "備注"):
+            note_idx = idx
+    return {"amount": amount_idx, "vat": vat_idx, "fuel": fuel_idx, "note": note_idx}
+
+
+def _ch04_b_parse_detail_sheet(rows: list, job_map: Dict, invoice_date: str) -> List[Dict]:
+    items: List[Dict] = []
+    i, n = 0, len(rows)
+    while i < n:
+        row = rows[i]
+        if not row or str(row[0] or "").strip() != _CH04_B_BLOCK_START:
+            i += 1
+            continue
+        dec_no_raw = _ch26_cell(row, 1)
+        dec_key = re.sub(r"\s+", "", str(dec_no_raw or ""))
+        l2 = rows[i + 1] if i + 1 < n else []
+        l3 = rows[i + 2] if i + 2 < n else []
+        l4 = rows[i + 3] if i + 3 < n else []
+        l5 = rows[i + 4] if i + 4 < n else []
+        awb = _ch26_cell(l2, 1)
+        dest = _ch26_cell(l2, 3)
+        mbl = _ch26_cell(l3, 1)
+        origin = _ch26_cell(l3, 3)
+        # 舊版「箱数/重量/体积」標籤後面多 1 個空白欄，值落在欄位 6 不是 5；
+        # 新版沒有多的空白欄，值在欄位 5。兩種都接住。
+        boxes = _ch26_cell(l3, 5) or _ch26_cell(l3, 6)
+        vessel = _ch26_cell(l4, 1)
+        weight = _ch26_cell(l4, 5) or _ch26_cell(l4, 6)
+        cargo_vol = _ch26_cell(l5, 5) or _ch26_cell(l5, 6)
+        job = job_map.get(dec_key, {})
+        header_idx = i + 5
+        if header_idx >= n or str(_ch26_cell(rows[header_idx], 0) or "").strip() != _CH04_B_FEE_HEADER:
+            i += 1
+            continue
+        fee_cols = _ch04_b_fee_cols(rows[header_idx])
+        vol_parts = []
+        if cargo_vol not in (None, ""):
+            vol_parts.append(str(cargo_vol).strip())
+        boxes_num = _ch25_num(boxes)
+        if boxes_num is not None:
+            vol_parts.append(f"{_ch04_fmt_num(boxes_num)} 件")
+        if weight not in (None, ""):
+            vol_parts.append(weight.strip() if isinstance(weight, str) else f"{weight} KG")
+        volume = " / ".join(vol_parts) if vol_parts else "N/A"
+        common = {
+            "invoice_no": job.get("job_no") or "N/A",
+            "invoice_date": invoice_date,
+            "order_no": dec_key or "N/A",
+            "arrive_date": job.get("arrive_date") or "N/A",
+            "bl_no": str(awb).strip() if awb else "N/A",
+            "mbl_no": str(mbl).strip() if mbl else "N/A",
+            "port_of_loading": str(origin).strip() if origin else "N/A",
+            "port_of_discharge": str(dest).strip() if dest else "N/A",
+            "volume": volume,
+            "vessel": str(vessel).strip() if vessel else "N/A",
+        }
+        j = header_idx + 1
+        while j < n:
+            frow = rows[j]
+            if not frow:
+                j += 1
+                continue
+            if any(str(v or "").strip() == "RMB" for v in frow):
+                j += 1
+                break
+            desc_raw = frow[0] if frow else None
+            if desc_raw in (None, ""):
+                j += 1
+                continue
+            amount = _ch25_num(_ch26_cell(frow, fee_cols["amount"]))
+            if not amount:
+                j += 1
+                continue
+            vat = _ch25_num(_ch26_cell(frow, fee_cols["vat"])) if fee_cols["vat"] is not None else None
+            if fee_cols["vat"] is not None and vat is None:
+                vat = 0.0
+            note = _ch26_cell(frow, fee_cols["note"]) if fee_cols["note"] is not None else None
+            desc = _ch04_b_clean_desc(desc_raw)
+            full_desc = f"{desc}（{str(note).strip()}）" if note else desc
+            items.append({
+                **common,
+                "description": full_desc,
+                "amount": round(amount, 2),
+                "vat": round(vat, 2) if vat is not None else None,
+            })
+            fuel_idx = fee_cols["fuel"]
+            if fuel_idx is not None:
+                fuel_amount = _ch25_num(_ch26_cell(frow, fuel_idx))
+                if fuel_amount:
+                    items.append({
+                        **common,
+                        "description": f"燃油附加费4%（{_ch04_b_fee_label(desc)}）",
+                        "amount": round(fuel_amount, 2), "vat": None,
+                    })
+            j += 1
+        i = j
+    return items
+
+
+def parse_ch04_b_sheets(book) -> List[Dict]:
+    job_map = _ch04_b_total_map(book)
+    meta = _ch04_b_file_meta(book)
+    by_job: Dict[str, List[Dict]] = {}
+    for _name, rows in book.sheets:
+        if _ch04_b_is_total_sheet(rows):
+            continue
+        if not any(r and str(r[0] or "").strip() == _CH04_B_BLOCK_START for r in rows):
+            continue
+        for item in _ch04_b_parse_detail_sheet(rows, job_map, meta["invoice_date"]):
+            by_job.setdefault(item["invoice_no"], []).append(item)
+    groups = []
+    for _job_no, items in by_job.items():
+        groups.append({"header": _ch04_default_header(meta["supplier"], meta["consignee"]), "items": items})
+    return groups
+
+
+# ---- 格式 C：上高出口請款明細 ------------------------------------------
+# 只轉「上高」工作表。序號/裝貨日期/車牌號碼/起運地/目的地/報價/超兩地
+# 卸貨/稅額/排櫃單號是整個車次的合併儲存格 (只在車次第 1 列有值)；
+# SD文件/CBM/總雙數每一小列各自獨立，要加總成這個車次的 Volume。運費請款
+# 發票號碼只在檔案第 1 個車次的第 1 列可能有值，其餘車次固定 N/A (不是
+# 整份檔案共用值，也不跨車次 carry)。
+# ============================================================
+
+_CH04_C_PERIOD_RE = re.compile(r"\((\d{4})年(\d{1,2})月(\d{1,2})日-(\d{4})年(\d{1,2})月(\d{1,2})日\)")
+
+
+def _ch04_c_finish_block(block: Dict, invoice_date: str) -> List[Dict]:
+    dest = str(block["dest"] or "").strip().replace("\n", " ")
+    origin = str(block["origin"] or "").strip()
+    plate = str(block["plate"] or "").strip() or "N/A"
+    bl_no = str(block["bl_no"] or "").strip() or "N/A"
+    onboard = _ch0102_date(block["date"]) or "N/A"
+    volume = f"{_ch04_fmt_cbm(block['cbm'])} CBM / {_ch04_fmt_num(block['pairs'])} 雙"
+    inv_raw = block.get("invoice_no")
+    invoice_no = re.sub(r"\s+", "", str(inv_raw)) if inv_raw not in (None, "") else None
+    common = {
+        "invoice_date": invoice_date, "onboard_date": onboard, "bl_no": bl_no,
+        "port_of_loading": origin, "port_of_discharge": dest,
+        "volume": volume, "vessel": plate,
+    }
+    if invoice_no:
+        common["invoice_no"] = invoice_no
+    items = []
+    quote = block.get("quote")
+    if quote is not None:
+        items.append({
+            **common, "description": "運費（報價）", "amount": round(quote, 2),
+            "vat": round(block["tax"], 2) if block.get("tax") is not None else None,
+        })
+    extra = block.get("extra")
+    if extra:
+        items.append({**common, "description": "超兩地卸貨", "amount": round(extra, 2), "vat": None})
+    return items
+
+
+def _ch04_c_parse_rows(rows: list) -> List[Dict]:
+    header_idx = next((i for i, r in enumerate(rows) if r and str(r[0] or "").strip() == "序號"), None)
+    if header_idx is None:
+        return []
+    period_m = None
+    for row in rows[:header_idx]:
+        if row and row[0]:
+            m = _CH04_C_PERIOD_RE.search(str(row[0]))
+            if m:
+                period_m = m
+    invoice_date = (_format_date_en(period_m.group(6), period_m.group(5), period_m.group(4))
+                    if period_m else "N/A")
+
+    items: List[Dict] = []
+    block = None
+    for row in rows[header_idx + 1:]:
+        if not row or all(v in (None, "") for v in row):
+            continue
+        seq = row[0]
+        # 序號只在車次第 1 列是數字；表尾的「合計/總計/請款項目」等彙總列
+        # col0 也非空但是文字，不能當成新車次開始 (有一列例外：某些車次最後
+        # 一頁會多一列不帶序號的 CBM/總雙數小計，仍要併入「目前這個車次」，
+        # 所以這裡只排除文字列，繼續累加 CBM/總雙數，不建立新車次)。
+        if isinstance(seq, (int, float)):
+            if block:
+                items.extend(_ch04_c_finish_block(block, invoice_date))
+            block = {
+                "date": _ch26_cell(row, 1), "plate": _ch26_cell(row, 2),
+                "quote": _ch25_num(_ch26_cell(row, 6)), "extra": _ch25_num(_ch26_cell(row, 7)),
+                "tax": _ch25_num(_ch26_cell(row, 8)), "bl_no": _ch26_cell(row, 11),
+                "origin": _ch26_cell(row, 4), "dest": _ch26_cell(row, 5),
+                "invoice_no": _ch26_cell(row, 17) if len(row) > 17 else None,
+                "cbm": 0.0, "pairs": 0.0,
+            }
+        if block is None:
+            continue
+        cbm = _ch25_num(_ch26_cell(row, 14)) if len(row) > 14 else None
+        pairs = _ch25_num(_ch26_cell(row, 15)) if len(row) > 15 else None
+        if cbm:
+            block["cbm"] += cbm
+        if pairs:
+            block["pairs"] += pairs
+    if block:
+        items.extend(_ch04_c_finish_block(block, invoice_date))
+    return items
+
+
+def parse_ch04_c_sheets(book) -> List[Dict]:
+    for name, rows in book.sheets:
+        if "上高" not in name:
+            continue
+        items = _ch04_c_parse_rows(rows)
+        if items:
+            supplier = rows[0][0] if rows and rows[0] and rows[0][0] else _CH04_SUPPLIER_DEFAULT
+            return [{"header": _ch04_default_header(str(supplier).strip(), _CH04_CONSIGNEE_C), "items": items}]
+    return []
+
+
+def detect_ch04_format(book) -> str:
+    names = [name for name, _rows in book.sheets]
+    if any("上高" in n for n in names):
+        return "C"
+    if any(_ch04_b_is_total_sheet(rows) for _name, rows in book.sheets):
+        return "B"
+    return "A"
+
+
+def parse_ch04_sheets(book) -> List[Dict]:
+    fmt = detect_ch04_format(book)
+    if fmt == "C":
+        return parse_ch04_c_sheets(book)
+    if fmt == "B":
+        return parse_ch04_b_sheets(book)
+    return parse_ch04_a_sheets(book)
+
+
+register_supplier(
+    "CH04", _CH04_SUPPLIER_DEFAULT,
+    detect_ch04, None,
+    sheet_parse=parse_ch04_sheets,
+)
+
+
+# ============================================================
+# CH05-TRANS WAGON_HKD：TRANS WAGON INT'L (HK) CO.,LTD 進口雜費 INVOICE
+# (文字型 PDF，1 頁 1 張 INVOICE，HKD)。USD 帳單是另一個代號 CH05-TRANS
+# WAGON_USD (見 suppliers 共用註冊，欄位格式完全不同，分開寫)。
+# ============================================================
+
+_CH05H_SUPPLIER = "TRANS WAGON INT'L (HK) CO.,LTD"
+
+_CH05H_HEADER_RE = re.compile(
+    r"INVOICE NO:\s*(?P<no>\S+)\s+INV DATE:\s*(?P<y>\d{4})\.(?P<m>\d{1,2})\.(?P<d>\d{1,2})")
+_CH05H_TO_RE = re.compile(r"TO:\s*(?P<to>.+)")
+_CH05H_VESSEL_RE = re.compile(r"Vessel&&Voyage:\s*(?P<vessel>.+?)\s+B/L:\s*(?P<bl>\S+)")
+_CH05H_POL_RE = re.compile(r"Port of Loading:\s*(?P<pol>.*?)\s+Q'TY:\s*(?P<qty>\S+)")
+_CH05H_POD_RE = re.compile(r"Port of Discharge:\s*(?P<pod>.*?)\s+G\.W:\s*(?P<gw>\S+)")
+_CH05H_CBM_RE = re.compile(r"CBM:\s*(?P<cbm>\S+)")
+_CH05H_ETA_RE = re.compile(r"ETA:\s*(?P<y>\d{4})\.(?P<m>\d{1,2})\.(?P<d>\d{1,2})")
+_CH05H_ITEM_RE = re.compile(
+    r"^(?P<item>[A-Z][A-Z0-9 .'\-]*?)\s+[\d.]+\s+[\d.]+\s+HKD\s+(?P<amount>[\d.]+)\s",
+    re.MULTILINE)
+
+
+def detect_ch05_hkd(text: str) -> bool:
+    return "TRANS WAGON INT'L (HK)" in text and "INVOICE NO:" in text
+
+
+def parse_ch05_hkd(text: str) -> Dict:
+    header_m = _CH05H_HEADER_RE.search(text)
+    invoice_no = header_m.group("no") if header_m else "N/A"
+    invoice_date = (_format_date_en(header_m.group("d"), header_m.group("m"), header_m.group("y"))
+                    if header_m else "N/A")
+    to_m = _CH05H_TO_RE.search(text)
+    consignee = to_m.group("to").strip() if to_m else "N/A"
+    vessel_m = _CH05H_VESSEL_RE.search(text)
+    vessel = vessel_m.group("vessel").strip() if vessel_m else "N/A"
+    bl_no = vessel_m.group("bl").strip() if vessel_m else "N/A"
+    pol_m = _CH05H_POL_RE.search(text)
+    pol = pol_m.group("pol").strip() or "N/A" if pol_m else "N/A"
+    qty = pol_m.group("qty").strip() if pol_m else None
+    pod_m = _CH05H_POD_RE.search(text)
+    pod = pod_m.group("pod").strip() or "N/A" if pod_m else "N/A"
+    gw = pod_m.group("gw").strip() if pod_m else None
+    cbm_m = _CH05H_CBM_RE.search(text)
+    cbm = cbm_m.group("cbm").strip() if cbm_m else None
+    eta_m = _CH05H_ETA_RE.search(text)
+    arrive_date = (_format_date_en(eta_m.group("d"), eta_m.group("m"), eta_m.group("y"))
+                   if eta_m else "N/A")
+    vol_parts = [p for p in (qty, gw, cbm) if p]
+    volume = " / ".join(vol_parts) if vol_parts else "N/A"
+
+    header = {
+        "invoice_no": invoice_no, "invoice_date": invoice_date, "supplier": _CH05H_SUPPLIER,
+        "consignee": consignee, "order_no": "N/A", "arrive_date": arrive_date, "onboard_date": "N/A",
+        "bl_no": bl_no, "mbl_no": "N/A", "port_of_loading": pol, "port_of_discharge": pod,
+        "volume": volume, "vessel": vessel, "container_no": "N/A", "shipper": "N/A",
+    }
+    items = []
+    for m in _CH05H_ITEM_RE.finditer(text):
+        amount = _ch25_num(m.group("amount"))
+        if amount is None:
+            continue
+        items.append({"description": m.group("item").strip(), "amount": round(amount, 2), "vat": None})
+    return {"header": header, "items": items}
+
+
+def _ch05h_total(text: str) -> Optional[float]:
+    m = re.search(r"★TOTAL\s+[\d.]+\s+HKD\s+([\d.]+)", text)
+    return _ch25_num(m.group(1)) if m else None
+
+
+register_supplier(
+    "CH05_HKD", _CH05H_SUPPLIER,
+    detect_ch05_hkd, parse_ch05_hkd,
+    extract_total=_ch05h_total,
+)
+
+
+# ---------------------------------------------------------------------------
+# CH05-TRANS WAGON_USD：同一家貨代 (TRANS WAGON INT'L (HK) CO.,LTD) 的 3 種
+# 版型，金額都是 USD。跟上面的 CH05_HKD (INVOICE NO:/INV DATE: 格式) 是不同
+# 帳單版型，各自獨立判斷，互不影響。
+#   格式 1「請款明細匯總表」：PDF 或 Excel，一列 = 一張發票，沒有費用明細。
+#   格式 2「FREIGHT INVOICE」：PDF，一般費用明細帳單。
+#   格式 3「STATEMENT + INVOICE」工作表成對出現：Excel，STATEMENT 才轉費用
+#         明細，INVOICE 只取 INVOICE NO./Date 給整組用。
+# ---------------------------------------------------------------------------
+
+_CH05U_SUPPLIER = "TRANS WAGON INT'L (HK) CO.,LTD"
+
+
+def _ch05u_default_header(**overrides) -> Dict:
+    header = {
+        "invoice_no": "N/A", "invoice_date": "N/A", "supplier": _CH05U_SUPPLIER,
+        "consignee": "N/A", "order_no": "N/A", "arrive_date": "N/A", "onboard_date": "N/A",
+        "bl_no": "N/A", "mbl_no": "N/A", "port_of_loading": "N/A", "port_of_discharge": "N/A",
+        "volume": "N/A", "vessel": "N/A", "container_no": "N/A", "shipper": "N/A",
+    }
+    header.update(overrides)
+    return header
+
+
+def detect_ch05_usd(text: str) -> bool:
+    # CH05_HKD 是另一種帳單版型 (INVOICE NO:/INV DATE: 標籤)，用這個標籤排除
+    if "INV DATE:" in text:
+        return False
+    nospace = re.sub(r"\s+", "", text.upper()).replace("\u2019", "'")
+    return "TRANSWAGONINT'L(HK)" in nospace
+
+
+# --- 格式 1「請款明細匯總表」：PDF (一頁多列) ----------------------------
+
+_CH05U_F1_MAIN_RE = re.compile(
+    r"^(?P<date>\d{4}/\d{1,2}/\d{1,2})\s+(?P<bl>\S+)\s+(?P<invno>\S+)\s+(?P<amount>[\d.]+)\s+"
+    r"(?:(?P<inline>\d{6,})\s+)?[A-Za-z][A-Za-z ]*$"
+)
+
+
+def _ch05u_f1_pdf_parse(text: str) -> Dict:
+    """匯總表 PDF：INV NO 欄位格很高，pdfplumber 逐行讀出來時，這一欄的值
+    會拆成「主要那一列之前」「之後」兩段殘字，混進上一筆/下一筆記錄中間。
+    沒有自帶 INV NO (inline) 的主要列，就近抓「正上方」跟「正下方」各一段
+    殘字當作它自己的 Order No. (兩段都抓不到就 N/A)；有 inline 值的主要列
+    不去動旁邊的殘字 (那些屬於鄰居)。(2026-12-28 依 ANSWER 逐筆驗證過)"""
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    kinds: List[object] = []
+    for line in lines:
+        if ("請款明細匯總表" in line or "貨代名稱" in line
+                or ("發票日期" in line and "BL#" in line) or line.upper().startswith("TOTAL")):
+            kinds.append("skip")
+            continue
+        m = _CH05U_F1_MAIN_RE.match(line)
+        kinds.append(("main", m) if m else "frag")
+
+    consumed = [False] * len(lines)
+    items = []
+    for i, k in enumerate(kinds):
+        if not (isinstance(k, tuple) and k[0] == "main"):
+            continue
+        m = k[1]
+        amount = _ch25_num(m.group("amount"))
+        if amount is None:
+            continue
+        if m.group("inline"):
+            order_parts = [m.group("inline")]
+        else:
+            order_parts = []
+            if i > 0 and kinds[i - 1] == "frag" and not consumed[i - 1]:
+                order_parts.append(lines[i - 1])
+                consumed[i - 1] = True
+            if i + 1 < len(kinds) and kinds[i + 1] == "frag" and not consumed[i + 1]:
+                order_parts.append(lines[i + 1])
+                consumed[i + 1] = True
+        y, mo, d = m.group("date").split("/")
+        items.append({
+            "invoice_date": _format_date_en(d, mo, y),
+            "invoice_no": m.group("invno"),
+            "bl_no": m.group("bl"),
+            "order_no": ", ".join(order_parts) if order_parts else "N/A",
+            "description": "發票金額",
+            "amount": round(amount, 2),
+            "vat": None,
+        })
+    return {"header": _ch05u_default_header(), "items": items}
+
+
+def _ch05u_f1_total(text: str) -> Optional[float]:
+    m = re.search(r"TOTAL:\s*([\d.]+)", text)
+    return _ch25_num(m.group(1)) if m else None
+
+
+# --- 格式 2「FREIGHT INVOICE」：PDF ----------------------------------------
+
+_CH05U_F2_LABELS = {
+    "OCEANFREIGHTCHARGECFS": "OCEAN FREIGHT CHARGE CFS",
+    "THC&LOCALCHARGESATPODCFS": "THC& LOCAL CHARGES AT POD CFS",
+    "THC&LOCALCHARGESATPOLCFS": "THC& LOCAL CHARGES AT POL CFS",
+    "DOCFEE": "DOC FEE",
+    "CUSTOMS": "CUSTOMS",
+    "INSPECTION": "INSPECTION",
+    "TRUCKING": "TRUCKING",
+}
+# 這份 PDF 字型把英文詞組間距壓成 0，pdfplumber 讀出來黏在一起；已知的船名/
+# 出貨方/港口照常見寫法補回空白 (只有這些值時用，不是通用規則)
+_CH05U_F2_KNOWN_FIX = {
+    "POUCHENVIETNAMENTERPRISELTD.": "POU CHEN VIETNAM ENTERPRISE LTD.",
+    "STARSHIPDRACOV.2501N": "STARSHIP DRACO V.2501N",
+    "HOCHIMINH(VIETNAM)": "HOCHIMINH (VIETNAM)",
+    "HONGKONG(CHINA)": "HONG KONG(CHINA)",
+}
+
+_CH05U_F2_INVNO_RE = re.compile(r"INVOICE\s*NO\.?\s+(\S+)")
+_CH05U_F2_DATE_RE = re.compile(r"INVOICE\s*DATE\s+(\d{2})-(\d{2})-(\d{4})")
+_CH05U_F2_POL_RE = re.compile(r"POL\s*/\s*ETD:\s*(?P<pol>.+?)/(?P<mo>\d{2})-(?P<d>\d{2})-(?P<y>\d{4})")
+_CH05U_F2_POD_RE = re.compile(r"POD\s*/\s*ETA:\s*(?P<pod>.+?)/(?P<mo>\d{2})-(?P<d>\d{2})-(?P<y>\d{4})")
+_CH05U_F2_SHIPPER_RE = re.compile(r"SHIPPER:\s*(\S+)")
+_CH05U_F2_BL_RE = re.compile(r"HOUSEB/LNO\.?:\s*(\S+)")
+_CH05U_F2_VESSEL_RE = re.compile(r"VESSEL/VOY\s+(\S+)")
+_CH05U_F2_PKGS_RE = re.compile(r"NO\.?\s*OFPKGS:\s*(\S+)")
+_CH05U_F2_KGS_RE = re.compile(r"KGS/LBS\(G\):\s*(\S+)")
+_CH05U_F2_CNTR_RE = re.compile(r"CNTR\.?\s*COUNT:\s*(\S+)")
+_CH05U_F2_CUSTREF_RE = re.compile(r"CUST\.?\s*REF\.?\s*NO\.?[ \t]*(\S*)")
+_CH05U_F2_TOTAL_RE = re.compile(r"TOTALAMOUNT\s*US\$?\s*([\d.]+)")
+
+
+def _ch05u_f2_fix(value: str) -> str:
+    return _CH05U_F2_KNOWN_FIX.get(value.upper(), value)
+
+
+def _ch05u_f2_num_unit(value: Optional[str]) -> Optional[str]:
+    return re.sub(r"(\d)([A-Za-z])", r"\1 \2", value) if value else None
+
+
+def detect_ch05_f2(text: str) -> bool:
+    nospace = re.sub(r"\s+", "", text.upper())
+    return "FREIGHTINVOICE" in nospace
+
+
+def _ch05u_f2_item(line: str) -> Optional[Dict]:
+    m = re.match(r"^(?P<label>.+?)\s+(?P<rate>[\d.]+)\s+(?P<qty>[\d.]+)\s+(?P<amount>[\d.]+)$", line)
+    if not m:
+        return None
+    label = re.sub(r"\s+", "", m.group("label"))
+    cjk_m = re.search(r"[\u4e00-\u9fff]", label)
+    eng, cjk = (label[:cjk_m.start()], label[cjk_m.start():]) if cjk_m else (label, "")
+    eng_fixed = _CH05U_F2_LABELS.get(eng.upper())
+    if eng_fixed is None:
+        return None
+    amount = _ch25_num(m.group("amount"))
+    if amount is None:
+        return None
+    desc = f"{eng_fixed} {cjk}".strip() if cjk else eng_fixed
+    return {"description": desc, "amount": round(amount, 2), "vat": None}
+
+
+def _ch05u_f2_parse(text: str) -> Dict:
+    invno_m = _CH05U_F2_INVNO_RE.search(text)
+    date_m = _CH05U_F2_DATE_RE.search(text)
+    pol_m = _CH05U_F2_POL_RE.search(text)
+    pod_m = _CH05U_F2_POD_RE.search(text)
+    shipper_m = _CH05U_F2_SHIPPER_RE.search(text)
+    bl_m = _CH05U_F2_BL_RE.search(text)
+    vessel_m = _CH05U_F2_VESSEL_RE.search(text)
+    pkgs_m = _CH05U_F2_PKGS_RE.search(text)
+    kgs_m = _CH05U_F2_KGS_RE.search(text)
+    cntr_m = _CH05U_F2_CNTR_RE.search(text)
+    custref_m = _CH05U_F2_CUSTREF_RE.search(text)
+
+    vol_parts = [p for p in (
+        _ch05u_f2_num_unit(pkgs_m.group(1)) if pkgs_m else None,
+        _ch05u_f2_num_unit(kgs_m.group(1)) if kgs_m else None,
+        _ch05u_f2_num_unit(cntr_m.group(1)) if cntr_m else None,
+    ) if p]
+
+    header = _ch05u_default_header(
+        invoice_no=invno_m.group(1).strip() if invno_m else "N/A",
+        invoice_date=(_format_date_en(date_m.group(2), date_m.group(1), date_m.group(3))
+                      if date_m else "N/A"),
+        order_no=(custref_m.group(1).strip() if custref_m and custref_m.group(1).strip() else "N/A"),
+        onboard_date=(_format_date_en(pol_m.group("d"), pol_m.group("mo"), pol_m.group("y"))
+                      if pol_m else "N/A"),
+        arrive_date=(_format_date_en(pod_m.group("d"), pod_m.group("mo"), pod_m.group("y"))
+                     if pod_m else "N/A"),
+        bl_no=bl_m.group(1).strip() if bl_m else "N/A",
+        port_of_loading=_ch05u_f2_fix(pol_m.group("pol").strip()) if pol_m else "N/A",
+        port_of_discharge=_ch05u_f2_fix(pod_m.group("pod").strip()) if pod_m else "N/A",
+        volume=" / ".join(vol_parts) if vol_parts else "N/A",
+        vessel=_ch05u_f2_fix(vessel_m.group(1).strip()) if vessel_m else "N/A",
+        shipper=_ch05u_f2_fix(shipper_m.group(1).strip()) if shipper_m else "N/A",
+    )
+    items = [item for line in text.splitlines()
+             for item in [_ch05u_f2_item(line.strip())] if item]
+    return {"header": header, "items": items}
+
+
+def _ch05u_f2_total(text: str) -> Optional[float]:
+    m = _CH05U_F2_TOTAL_RE.search(text)
+    return _ch25_num(m.group(1)) if m else None
+
+
+def parse_ch05_usd(text: str) -> Dict:
+    if detect_ch05_f2(text):
+        return _ch05u_f2_parse(text)
+    return _ch05u_f1_pdf_parse(text)
+
+
+def _ch05u_total(text: str) -> Optional[float]:
+    if detect_ch05_f2(text):
+        return _ch05u_f2_total(text)
+    return _ch05u_f1_total(text)
+
+
+# --- 格式 1「請款明細匯總表」：Excel (表頭依欄名定位，各工作表欄位不盡相同) --
+
+def _ch05u_f1_header_cols(row: list) -> Optional[Dict[str, int]]:
+    cols: Dict[str, int] = {}
+    for idx, val in enumerate(row):
+        name = str(val).strip() if val not in (None, "") else ""
+        if not name:
+            continue
+        if name.startswith("發票日期"):
+            cols["date"] = idx
+        elif name.startswith("BL#") or name.startswith("BL＃"):
+            cols["bl"] = idx
+        elif name.startswith("發票號碼"):
+            cols["invno"] = idx
+        elif name.startswith("發票金額"):
+            cols["amount"] = idx
+        elif name.startswith("INV NO"):
+            cols["ordno"] = idx
+        elif name.startswith("FTY INV"):
+            cols["fty"] = idx
+    return cols if ("date" in cols and "amount" in cols) else None
+
+
+def _ch05u_f1_order_part(value) -> Optional[str]:
+    if value in (None, ""):
+        return None
+    if isinstance(value, str):
+        parts = [p.strip() for p in value.split("\n") if p.strip()]
+        return ", ".join(parts) if parts else None
+    num = _ch25_num(value)
+    return str(int(num)).zfill(10) if num is not None else None
+
+
+def _ch05u_f1_excel_sheet(name: str, rows: List[list]) -> List[Dict]:
+    header_idx = None
+    cols = None
+    for i, row in enumerate(rows):
+        found = _ch05u_f1_header_cols(row)
+        if found:
+            header_idx, cols = i, found
+            break
+    if cols is None:
+        return []
+    groups = []
+    for row in rows[header_idx + 1:]:
+        if not row:
+            continue
+        date_val = _ch26_cell(row, cols.get("date"))
+        invoice_date = _ch0102_date(date_val)
+        amount = _ch25_num(_ch26_cell(row, cols.get("amount")))
+        # 表尾「合計」列的日期欄是 '\xa0' (不換行空白)，不是真正的日期；
+        # 只有真的能轉成日期的列才是資料列 (2026-12-28 依 IDEA7004/THE LOOK
+        # 7006/IDEA 等工作表的 TOTAL: 列驗證過)
+        if invoice_date is None or amount is None:
+            continue
+        order_parts = []
+        if "fty" in cols:
+            p = _ch05u_f1_order_part(_ch26_cell(row, cols["fty"]))
+            if p:
+                order_parts.append(p)
+        if "ordno" in cols:
+            p = _ch05u_f1_order_part(_ch26_cell(row, cols["ordno"]))
+            if p:
+                order_parts.append(p)
+        bl = _ch26_cell(row, cols.get("bl"))
+        invno = _ch26_cell(row, cols.get("invno"))
+        header = _ch05u_default_header(
+            consignee=name,
+            invoice_no=str(invno).strip() if invno not in (None, "") else "N/A",
+            invoice_date=invoice_date,
+            order_no=", ".join(order_parts) if order_parts else "N/A",
+            bl_no=str(bl).strip() if bl not in (None, "") else "N/A",
+        )
+        groups.append({"header": header, "items": [
+            {"description": "發票金額", "amount": round(amount, 2), "vat": None}
+        ]})
+    return groups
+
+
+# --- 格式 3「STATEMENT + INVOICE」工作表成對出現：Excel --------------------
+
+_CH05U_F3_CONSIGNEE = "YUE YUEN (ANFU) FOOTWEAR CO.,LTD"
+
+
+def _ch05u_f3_sheet_kind(rows: List[list]) -> Optional[str]:
+    for row in rows[:5]:
+        for cell in row:
+            if not isinstance(cell, str):
+                continue
+            upper = cell.upper()
+            if "STATEMENT" in upper:
+                return "statement"
+            if "INVOICE" in upper:
+                return "invoice"
+    return None
+
+
+def _ch05u_f3_header_row(rows: List[list]):
+    for i, row in enumerate(rows):
+        cells = [str(c).strip() if c not in (None, "") else "" for c in row]
+        if "OCEAN FREIGHT" in cells and ("FILE NO." in cells or "Invoice NO." in cells):
+            return i, cells
+    return None, None
+
+
+def _ch05u_f3_invoice_meta(rows: List[list]):
+    invoice_no, invoice_date = "N/A", "N/A"
+    for row in rows[:10]:
+        for cell in row:
+            if not isinstance(cell, str):
+                continue
+            m = re.search(r"INVOICE NO\.?:\s*(\S+)", cell, re.I)
+            if m:
+                invoice_no = m.group(1).strip()
+            m2 = re.search(r"Date:\s*(\d{4})\.(\d{1,2})\.(\d{1,2})", cell)
+            if m2:
+                invoice_date = _format_date_en(m2.group(3), m2.group(2), m2.group(1))
+    return invoice_no, invoice_date
+
+
+def _ch05u_f3_statement_items(rows: List[list]) -> List[Dict]:
+    header_idx, cols = _ch05u_f3_header_row(rows)
+    if header_idx is None:
+        return []
+    idx = {name: i for i, name in enumerate(cols) if name}
+    file_col = idx.get("FILE NO.", idx.get("Invoice NO."))
+    etd_col = idx.get("ETD", idx.get("Date"))
+    items = []
+    for row in rows[header_idx + 1:]:
+        if not row:
+            continue
+        file_no = _ch26_cell(row, file_col)
+        if not isinstance(file_no, str) or not file_no.strip():
+            continue
+        etd = _ch26_cell(row, etd_col)
+        eta = _ch26_cell(row, idx.get("ETA"))
+        bl = _ch26_cell(row, idx.get("HOUSE BILL NO."))
+        common = {
+            "order_no": file_no.strip(),
+            "onboard_date": _ch0102_date(etd) or "N/A",
+            "arrive_date": _ch0102_date(eta) or "N/A",
+            "bl_no": str(bl).strip() if bl not in (None, "") else "N/A",
+        }
+        ocean = _ch25_num(_ch26_cell(row, idx.get("OCEAN FREIGHT")))
+        local = _ch25_num(_ch26_cell(row, idx.get("LOCAL CHARGES")))
+        if ocean:
+            items.append({"description": "OCEAN FREIGHT", "amount": round(ocean, 2), "vat": None, **common})
+        if local:
+            items.append({"description": "LOCAL CHARGES", "amount": round(local, 2), "vat": None, **common})
+    return items
+
+
+def _ch05u_f3_excel(book) -> List[Dict]:
+    groups = []
+    pending_statement = None
+    for _, rows in book.sheets:
+        kind = _ch05u_f3_sheet_kind(rows)
+        if kind == "statement":
+            pending_statement = rows
+        elif kind == "invoice" and pending_statement is not None:
+            invoice_no, invoice_date = _ch05u_f3_invoice_meta(rows)
+            items = _ch05u_f3_statement_items(pending_statement)
+            if items:
+                header = _ch05u_default_header(
+                    consignee=_CH05U_F3_CONSIGNEE, invoice_no=invoice_no, invoice_date=invoice_date,
+                )
+                groups.append({"header": header, "items": items})
+            pending_statement = None
+    return groups
+
+
+def parse_ch05_usd_sheets(book) -> List[Dict]:
+    if any(_ch05u_f3_sheet_kind(rows) == "statement" for _, rows in book.sheets):
+        return _ch05u_f3_excel(book)
+    groups = []
+    for name, rows in book.sheets:
+        groups.extend(_ch05u_f1_excel_sheet(name, rows))
+    return groups
+
+
+register_supplier(
+    "CH05_USD", _CH05U_SUPPLIER,
+    detect_ch05_usd, parse_ch05_usd,
+    extract_total=_ch05u_total,
+    sheet_parse=parse_ch05_usd_sheets,
+)
+
+
+# ---------------------------------------------------------------------------
+# CH06-港橋美聯_HKD：港橋美聯物流有限公司 GQ MEI LING LOGISTICS LIMITED
+# Excel 帳單，每個可見工作表是 1 張 INVOICE (「總單」「月結單」沒有費用表的
+# 工作表會被表頭偵測自然跳過)。
+# ---------------------------------------------------------------------------
+
+_CH06_SUPPLIER = "港橋美聯物流有限公司 GQ MEI LING LOGISTICS LIMITED"
+_CH06_PLATE_RE = re.compile(r"車牌[:：]\s*(\S+)")
+
+
+def detect_ch06(text: str) -> bool:
+    return "港橋美聯" in text or "GQ MEI LING" in text.upper()
+
+
+def _ch06_default_header(**overrides) -> Dict:
+    header = {
+        "invoice_no": "N/A", "invoice_date": "N/A", "supplier": _CH06_SUPPLIER,
+        "consignee": "N/A", "order_no": "N/A", "arrive_date": "N/A", "onboard_date": "N/A",
+        "bl_no": "N/A", "mbl_no": "N/A", "port_of_loading": "N/A", "port_of_discharge": "N/A",
+        "volume": "N/A", "vessel": "N/A", "container_no": "N/A", "shipper": "N/A",
+    }
+    header.update(overrides)
+    return header
+
+
+def _ch06_norm(s) -> str:
+    return re.sub(r"\s+", "", str(s)) if s not in (None, "") else ""
+
+
+def _ch06_find_header(rows: List[list]) -> Optional[int]:
+    for i, row in enumerate(rows[:15]):
+        c0 = _ch06_norm(row[0]) if row else ""
+        if c0 in ("交收日期", "提貨日期", "提货日期"):
+            return i
+    return None
+
+
+def _ch06_cols(header_row: list) -> Dict[str, object]:
+    cols: Dict[str, object] = {"fees": []}
+    for idx, val in enumerate(header_row):
+        name = str(val).strip() if val not in (None, "") else ""
+        if not name:
+            continue
+        if name in ("LOT", "Prime Asia Ref#"):
+            cols["ordno"] = idx
+        elif name == "項目":
+            cols["desc"] = idx
+        elif name in ("件数", "總件数", "总件数"):
+            cols["qty"] = idx
+        elif name == "重量":
+            cols["weight"] = idx
+        elif _ch06_norm(name) in ("體積", "体积"):
+            cols["cbm"] = idx
+        elif _ch06_norm(name) in ("费用合计", "費用合計", "费用合計", "費用合计"):
+            cols["total"] = idx
+        elif name.endswith("費") or name.endswith("费"):
+            cols["fees"].append((idx, name))
+    return cols
+
+
+def _ch06_header_meta(rows: List[list], header_idx: int):
+    invoice_no, invoice_date, consignee = "N/A", "N/A", "N/A"
+    for row in rows[:header_idx]:
+        for i, cell in enumerate(row):
+            if not isinstance(cell, str):
+                continue
+            upper = cell.upper()
+            if "客戶" in cell and "CUSTOMER" in upper:
+                m = re.search(r"[:：]\s*(.+)", cell)
+                if m and m.group(1).strip():
+                    consignee = m.group(1).strip()
+            if "發票" in cell and "INVOICE" in upper and "NO" in upper:
+                rest = [c for c in row[i + 1:] if c not in (None, "")]
+                if rest:
+                    invoice_no = str(rest[-1]).strip()
+            if ("發票日期" in cell or "離廠日期" in cell) and "DATE" in upper:
+                rest = [c for c in row[i + 1:] if c not in (None, "")]
+                for c in rest:
+                    if hasattr(c, "year"):
+                        invoice_date = _ch0102_date(c) or "N/A"
+                        break
+    return invoice_no, invoice_date, consignee
+
+
+def _ch06_fmt_num(value) -> str:
+    if isinstance(value, float) and value == int(value):
+        return str(int(value))
+    return str(value)
+
+
+def _ch06_vol_piece(row: list, cols: Dict[str, object]) -> Optional[str]:
+    qty = _ch26_cell(row, cols.get("qty"))
+    weight = _ch26_cell(row, cols.get("weight"))
+    cbm = _ch26_cell(row, cols.get("cbm"))
+    parts = [p for p in (
+        str(qty).strip() if qty not in (None, "") else None,
+        f"{_ch06_fmt_num(weight)} KGS" if weight not in (None, "") else None,
+        f"{_ch06_fmt_num(cbm)} CBM" if cbm not in (None, "") else None,
+    ) if p]
+    return " / ".join(parts) if parts else None
+
+
+def _ch06_parse_sheet(rows: List[list]) -> Optional[Dict]:
+    header_idx = _ch06_find_header(rows)
+    if header_idx is None:
+        return None
+    cols = _ch06_cols(rows[header_idx])
+    if "total" not in cols or not cols["fees"]:
+        return None
+    invoice_no, invoice_date, consignee = _ch06_header_meta(rows, header_idx)
+
+    data_start = header_idx + 1
+    if data_start < len(rows):
+        unit_row = rows[data_start]
+        if any(isinstance(c, str) and c.strip().startswith("(") for c in unit_row if c not in (None, "")):
+            data_start += 1
+
+    items: List[Dict] = []
+    cur: Optional[Dict] = None
+    for row in rows[data_start:]:
+        if not row or all(c in (None, "") for c in row):
+            continue
+        if any(isinstance(c, str) and "TOTAL" in c.upper() and ":" in c for c in row):
+            break
+        if any(isinstance(c, str) and _ch06_norm(c) in ("小計", "小计") for c in row):
+            continue
+
+        first_cell = row[0] if row else None
+        desc_val = _ch26_cell(row, cols.get("desc"))
+        ordno_val = _ch26_cell(row, cols.get("ordno"))
+        is_main = hasattr(first_cell, "year") or (
+            isinstance(desc_val, str) and "車牌" in desc_val)
+
+        if is_main:
+            vol_str = _ch06_vol_piece(row, cols)
+            plate_m = _CH06_PLATE_RE.search(desc_val) if isinstance(desc_val, str) else None
+            cur = {
+                "order_parts": [str(ordno_val).strip()] if ordno_val not in (None, "") else [],
+                "vol_parts": [vol_str] if vol_str else [],
+                "desc": str(desc_val).strip() if desc_val not in (None, "") else "",
+                "vessel": plate_m.group(1) if plate_m else "N/A",
+                "date": first_cell,
+                "refs": [],
+            }
+            for fidx, fname in cols["fees"]:
+                amount = _ch25_num(_ch26_cell(row, fidx))
+                if not amount:
+                    continue
+                item = {
+                    "invoice_date": invoice_date, "invoice_no": invoice_no,
+                    "description": f"{fname}（{cur['desc']}）" if cur["desc"] else fname,
+                    "amount": round(amount, 2), "vat": None,
+                    "order_no": ", ".join(cur["order_parts"]) if cur["order_parts"] else "N/A",
+                    "onboard_date": _ch0102_date(cur["date"]) or "N/A",
+                    "volume": "; ".join(cur["vol_parts"]) if cur["vol_parts"] else "N/A",
+                    "vessel": cur["vessel"],
+                }
+                items.append(item)
+                cur["refs"].append(item)
+            continue
+
+        # 續列：A 欄空白、有 Order No (Prime Asia Ref#/LOT)，併入上一個主列
+        if ordno_val not in (None, "") and cur is not None:
+            cur["order_parts"].append(str(ordno_val).strip())
+            vol_str = _ch06_vol_piece(row, cols)
+            if vol_str:
+                cur["vol_parts"].append(vol_str)
+            new_order = ", ".join(cur["order_parts"])
+            new_vol = "; ".join(cur["vol_parts"]) if cur["vol_parts"] else "N/A"
+            for item in cur["refs"]:
+                item["order_no"] = new_order
+                item["volume"] = new_vol
+            continue
+
+        # 附加列：A 欄空白、B 欄文字、费用合计有數字 (例「DHL14票…」月結附加費)
+        b_val = row[1] if len(row) > 1 else None
+        total_val = _ch26_cell(row, cols.get("total"))
+        if isinstance(b_val, str) and b_val.strip() and total_val not in (None, ""):
+            amount = _ch25_num(total_val)
+            if amount:
+                items.append({
+                    "invoice_date": invoice_date, "invoice_no": invoice_no,
+                    "description": b_val.strip(), "amount": round(amount, 2), "vat": None,
+                    "order_no": "N/A", "onboard_date": "N/A", "volume": "N/A", "vessel": "N/A",
+                })
+
+    if not items:
+        return None
+    return {"header": _ch06_default_header(consignee=consignee), "items": items}
+
+
+def parse_ch06_sheets(book) -> List[Dict]:
+    groups = []
+    for _, rows in book.sheets:
+        parsed = _ch06_parse_sheet(rows)
+        if parsed:
+            groups.append(parsed)
+    return groups
+
+
+register_supplier(
+    "CH06_HKD", _CH06_SUPPLIER,
+    detect_ch06, None,
+    sheet_parse=parse_ch06_sheets,
+)
+
+
+# ---------------------------------------------------------------------------
+# CH09-DSV SZ_USD：DSV Air & Sea Co., Ltd. ShenZhen Branch 的 Statement -
+# Open Items 發票清單 Excel，每一列 = 一張發票 (同 CH05 格式 1 的做法)。
+# 欄位依表頭名稱定位，新舊版欄位不同 (新版多 Factory code 右邊的訂單號欄，
+# 舊版多一個序號欄、有 Dispute 欄、沒有訂單號欄)。
+# ---------------------------------------------------------------------------
+
+_CH09_SUPPLIER = "DSV Air & Sea Co., Ltd. ShenZhen Branch"
+
+
+def detect_ch09_usd(text: str) -> bool:
+    upper = text.upper()
+    return "DSV AIR & SEA" in upper and "SHENZHEN" in upper and "STATEMENT" in upper
+
+
+def _ch09_default_header(**overrides) -> Dict:
+    header = {
+        "invoice_no": "N/A", "invoice_date": "N/A", "supplier": _CH09_SUPPLIER,
+        "consignee": "N/A", "order_no": "N/A", "arrive_date": "N/A", "onboard_date": "N/A",
+        "bl_no": "N/A", "mbl_no": "N/A", "port_of_loading": "N/A", "port_of_discharge": "N/A",
+        "volume": "N/A", "vessel": "N/A", "container_no": "N/A", "shipper": "N/A",
+    }
+    header.update(overrides)
+    return header
+
+
+def _ch09_date(value) -> Optional[str]:
+    if hasattr(value, "year") and hasattr(value, "month") and hasattr(value, "day"):
+        return _format_date_en(value.day, value.month, value.year)
+    if isinstance(value, str):
+        m = re.match(r"^(\d{4})/(\d{1,2})/(\d{1,2})$", value.strip())
+        if m:
+            return _format_date_en(m.group(3), m.group(2), m.group(1))
+    return None
+
+
+def _ch09_consignee(rows: List[list]) -> str:
+    for row in rows[:20]:
+        if any(isinstance(c, str) and "Statement - Open Items" in c for c in row):
+            for c in row:
+                if isinstance(c, str) and c.strip() and "Statement - Open Items" not in c:
+                    return c.strip()
+    return "N/A"
+
+
+def _ch09_order_no(value) -> str:
+    text = str(value).strip() if value not in (None, "") else ""
+    if not text:
+        return "N/A"
+    if "/" in text:
+        # 「~」範圍 (例 YYAH...60~YYAH...62) 照原文保留，只把「/」分隔符換成「, 」
+        text = ", ".join(p.strip() for p in text.split("/") if p.strip())
+    return text
+
+
+def _ch09_header_cols(header_row: list) -> Dict[str, int]:
+    cols: Dict[str, int] = {}
+    for idx, val in enumerate(header_row):
+        name = str(val).strip().rstrip(".") if val not in (None, "") else ""
+        if not name:
+            continue
+        low = name.lower()
+        if low == "invoice date":
+            cols["date"] = idx
+        elif low == "invoice no":
+            cols["invno"] = idx
+        elif low == "details":
+            cols["details"] = idx
+        elif low == "invoice amount":
+            cols["amount"] = idx
+        elif low == "factory code":
+            cols["factory"] = idx
+    return cols
+
+
+def _ch09_parse_sheet(rows: List[list]) -> Optional[Dict]:
+    header_idx = None
+    for i, row in enumerate(rows[:40]):
+        if any(isinstance(v, str) and v.strip().rstrip(".") == "Invoice no" for v in row):
+            header_idx = i
+            break
+    if header_idx is None:
+        return None
+    cols = _ch09_header_cols(rows[header_idx])
+    if "date" not in cols or "amount" not in cols:
+        return None
+    consignee = _ch09_consignee(rows)
+    items = []
+    for row in rows[header_idx + 1:]:
+        if not row:
+            continue
+        if any(isinstance(c, str) and "Final balance" in c for c in row):
+            break
+        invoice_date = _ch09_date(_ch26_cell(row, cols.get("date")))
+        amount = _ch25_num(_ch26_cell(row, cols.get("amount")))
+        if invoice_date is None or amount is None:
+            continue
+        invno = _ch26_cell(row, cols.get("invno"))
+        details = _ch26_cell(row, cols.get("details"))
+        order_no = _ch09_order_no(_ch26_cell(row, cols["factory"] + 1)) if "factory" in cols else "N/A"
+        details_s = str(details).strip() if details not in (None, "") else ""
+        items.append({
+            "invoice_date": invoice_date,
+            "invoice_no": str(invno).strip() if invno not in (None, "") else "N/A",
+            "description": f"Invoice amount（{details_s}）" if details_s else "Invoice amount",
+            "amount": round(amount, 2), "vat": None,
+            "order_no": order_no,
+        })
+    if not items:
+        return None
+    return {"header": _ch09_default_header(consignee=consignee), "items": items}
+
+
+def parse_ch09_sheets(book) -> List[Dict]:
+    groups = []
+    for _, rows in book.sheets:
+        parsed = _ch09_parse_sheet(rows)
+        if parsed:
+            groups.append(parsed)
+    return groups
+
+
+register_supplier(
+    "CH09_USD", _CH09_SUPPLIER,
+    detect_ch09_usd, None,
+    sheet_parse=parse_ch09_sheets,
 )
