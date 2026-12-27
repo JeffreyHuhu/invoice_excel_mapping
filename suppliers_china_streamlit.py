@@ -13,7 +13,7 @@ import calendar
 import os
 import re
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from extract_utils_streamlit import (
     register_supplier, extract_pages_from_pdf, _scanned_page_indexes, _ocr_page_with_psm,
@@ -2238,4 +2238,264 @@ register_supplier(
     "CH02", _CH02_SUPPLIER,
     detect_ch02, None,
     sheet_parse=parse_ch02_sheets,
+)
+
+
+# ============================================================
+# CH03-榮慶：荣庆物流供应链有限公司 陸運請款明細 (文字型 PDF，合併儲存格)
+# 左邊「序号/装货日期/车牌号码/起运地/目的地/排柜单号」各自獨立垂直合併
+# (同一車次裡某一欄仍可能再被短橫線切開，例如目的地中途換)；右邊每一小列
+# 是 1 筆費用 (CBM/双数/未税金额/请款金额)。
+# 用 page.rects 的向量格線解析 (不能用文字 y 置中猜車次範圍)：
+#   - 寬度近 0、長度夠長的是直線，x0 決定欄位範圍。
+#   - 高度近 0 的是橫線；「橫跨某一欄」(x0<=欄左界、x1>=欄右界) 的橫線才是
+#     那一欄自己的儲存格分界，只畫在費用欄的橫線不能拿來切左邊的資訊欄。
+# page_text= 把座標解析結果轉成本函式自訂的標記行 (CH03ROW)，附加在每頁原
+# 文字後面，parse_ch03() 只需要用一般 regex 讀標記行，不用重複碰座標。
+# ============================================================
+
+_CH03_SUPPLIER = "荣庆物流供应链有限公司"
+_CH03_CONSIGNEE = "上高裕盛工业有限公司"
+_CH03_ROW_MARK = "\x01CH03ROW\x01"
+
+# 直線 x0 由左到右對應的欄名 (量測自兩個版本的 SAMPLE，欄數不同可判斷版本)。
+_CH03_COL_NAMES_OLD = [
+    "seq", "date", "plate", "weight", "origin", "dest", "bl_no",
+    "cbm", "pairs", "unit_price", "pretax", "total", "invoice_no",
+]
+_CH03_COL_NAMES_NEW = [
+    "seq", "date", "plate", "weight", "origin", "dest", "bl_no",
+    "cbm", "pairs", "unit_price", "pretax", "total", "invoice_no",
+    "sd_doc", "delivery", "po_no",
+]
+# 左邊「1 個車次」的資訊欄：各自獨立判斷合併範圍 (車次裡仍可能再被切開)。
+_CH03_INFO_COLS = ("date", "plate", "origin", "dest", "bl_no")
+
+_CH03_DATE_RE = re.compile(r"(\d{4})/(\d{1,2})/(\d{1,2})")
+_CH03_PERIOD_RE = re.compile(
+    r"\((\d{4})年(\d{1,2})月(\d{1,2})日-(\d{4})年(\d{1,2})月(\d{1,2})日\)")
+_CH03_GRAND_TOTAL_RE = re.compile(r"合\s*计\s*\n?\s*金额\s*([\d\s,]+\.\d{2})")
+_CH03_ROW_RE = re.compile(
+    r"^" + _CH03_ROW_MARK +
+    r"(?P<y>\d+)\t(?P<m>\d+)\t(?P<d>\d+)\t(?P<plate>[^\t\n]*)\t(?P<origin>[^\t\n]*)\t"
+    r"(?P<dest>[^\t\n]*)\t(?P<bl_no>[^\t\n]*)\t(?P<cbm>[^\t\n]*)\t(?P<pairs>[^\t\n]*)\t"
+    r"(?P<pretax>[^\t\n]*)\t(?P<total>[^\t\n]*)\t(?P<invoice_no>[^\t\n]*)\t(?P<po_no>[^\t\n]*)$",
+    re.MULTILINE)
+
+
+def detect_ch03(text: str) -> bool:
+    return _CH03_SUPPLIER in text
+
+
+def _ch03_lines(words: list) -> List[list]:
+    lines: List[list] = []
+    for w in sorted(words, key=lambda w: (w["top"], w["x0"])):
+        if lines and w["top"] - lines[-1][0]["top"] <= 2.0:
+            lines[-1].append(w)
+        else:
+            lines.append([w])
+    return lines
+
+
+def _ch03_fix_plate(date_text: str, plate_text: str) -> str:
+    """車牌文字可能跟裝貨日期黏成同一個 pdfplumber word (兩欄之間沒有空白)：
+    車牌字元可能落在日期前面，也可能整段落在日期後面。日期以外的文字都要
+    接回車牌。"""
+    m = _CH03_DATE_RE.search(date_text or "")
+    if not m:
+        return plate_text
+    prefix = date_text[:m.start()]
+    suffix = date_text[m.end():]
+    return prefix + plate_text + suffix
+
+
+def _ch03_col_bounds(page) -> Dict[str, Tuple[float, float]]:
+    """用直線 (寬度近 0、長度夠長) 的 x0 決定每一欄的左右界。"""
+    xs = sorted(set(round(r["x0"], 1) for r in page.rects
+                     if r["width"] < 1 and r["height"] > 20))
+    names = _CH03_COL_NAMES_NEW if len(xs) >= len(_CH03_COL_NAMES_NEW) + 1 else _CH03_COL_NAMES_OLD
+    return {name: (xs[i], xs[i + 1]) for i, name in enumerate(names) if i + 1 < len(xs)}
+
+
+def _ch03_hlines(rects, lo: float, hi: float, tol: float = 2.0) -> List[float]:
+    """橫跨這一欄 (x0<=lo+tol 且 x1>=hi-tol) 的橫線 y 座標；只畫在別的欄
+    (例如費用欄) 的橫線不會被選到。"""
+    ys = set()
+    for r in rects:
+        if r["height"] >= 1:
+            continue
+        if r["x0"] <= lo + tol and r["x1"] >= hi - tol:
+            ys.add(round(r["top"], 1))
+    return sorted(ys)
+
+
+def _ch03_text_in(words: list, lo: float, hi: float) -> str:
+    """words 範圍內、x0 落在 [lo,hi) 的文字依序接起來，濾掉夾在數字中間
+    的空白字元。"""
+    vals = [w["text"] for w in sorted(words, key=lambda w: w["x0"]) if lo - 1 <= w["x0"] < hi]
+    return "".join(vals).replace(" ", "")
+
+
+def _ch03_cell_text(words: list, lo: float, hi: float, y0: float, y1: float) -> str:
+    sel = [w for w in words if y0 - 0.6 <= w["top"] < y1 + 0.6]
+    return _ch03_text_in(sel, lo, hi)
+
+
+def _ch03_extract_rows(pdf_path: str) -> Dict[int, List[str]]:
+    """逐頁用向量格線解析：每一條「请款金额」跟「未税金额」同時是數字的
+    文字行 = 1 筆費用小列；左邊資訊欄各自依橫跨該欄的橫線切出儲存格範圍，
+    小列的 y 落在哪一段儲存格就用那一段的文字。跨頁合併儲存格：本頁某欄
+    第一段若讀不到文字，沿用上一頁該欄最後的值 (carry)。"""
+    import pdfplumber
+
+    rows_by_page: Dict[int, List[str]] = {}
+    carry: Dict[str, str] = {c: "" for c in _CH03_INFO_COLS}
+    with pdfplumber.open(pdf_path) as pdf:
+        pages = list(limited_pages(pdf))
+        for page_idx, page in enumerate(pages):
+            cols = _ch03_col_bounds(page)
+            if "total" not in cols or "pretax" not in cols:
+                continue
+            rects = page.rects
+            words = page.extract_words()
+
+            data_lines = []  # (top, line_words, pretax_txt, total_txt)
+            for line in _ch03_lines(words):
+                top = sum(w["top"] for w in line) / len(line)
+                total_txt = _ch03_text_in(line, *cols["total"])
+                pretax_txt = _ch03_text_in(line, *cols["pretax"])
+                if _ch25_num(total_txt) is None or _ch25_num(pretax_txt) is None:
+                    continue
+                data_lines.append((top, line, pretax_txt, total_txt))
+            if not data_lines:
+                continue
+            row_tops = [d[0] for d in data_lines]
+            top_b, bot_b = min(row_tops) - 0.5, max(row_tops) + 0.5
+
+            # 每個資訊欄各自的儲存格分段 (橫跨該欄的橫線切開)
+            info_segs: Dict[str, List[Tuple[float, float]]] = {}
+            for col in _CH03_INFO_COLS:
+                lo, hi = cols[col]
+                ys = [y for y in _ch03_hlines(rects, lo, hi) if top_b < y < bot_b]
+                pts = sorted(set([top_b] + ys + [bot_b]))
+                info_segs[col] = [(pts[i], pts[i + 1]) for i in range(len(pts) - 1)]
+
+            # 跨頁延續：本頁每一段文字讀得到就更新 carry，讀不到就沿用上一段
+            eff_by_seg: Dict[str, List[Tuple[Tuple[float, float], str]]] = {}
+            for col in _CH03_INFO_COLS:
+                lo, hi = cols[col]
+                cur = carry[col]
+                mapped = []
+                for seg in info_segs[col]:
+                    txt = _ch03_cell_text(words, lo, hi, seg[0], seg[1])
+                    if txt:
+                        cur = txt
+                    mapped.append((seg, cur))
+                eff_by_seg[col] = mapped
+                carry[col] = cur
+
+            def value_at(col: str, y: float) -> str:
+                for seg, txt in eff_by_seg[col]:
+                    if seg[0] - 0.6 <= y < seg[1] + 0.6:
+                        return txt
+                return carry[col]
+
+            page_lines: List[str] = []
+            for top, line, pretax_txt, total_txt in data_lines:
+                date_txt = value_at("date", top)
+                date_m = _CH03_DATE_RE.search(date_txt)
+                if not date_m:
+                    continue
+                # 車牌文字有時會跟裝貨日期黏成同一個 pdfplumber word (兩欄間
+                # 沒有空白)，只在某幾個車次發生，不是整頁都這樣：用 date 欄
+                # 位還原出來的文字 (非空) 優先，車牌自己欄位讀到的值 (carry)
+                # 當備援，不能兩個來源同時信任 (會重複接到同一段文字兩次)。
+                recovered_plate = _ch03_fix_plate(date_txt, "")
+                plate_txt = recovered_plate or value_at("plate", top)
+                page_lines.append(_CH03_ROW_MARK + "\t".join([
+                    date_m.group(1), date_m.group(2), date_m.group(3),
+                    plate_txt or "N/A",
+                    value_at("origin", top) or "N/A",
+                    value_at("dest", top) or "N/A",
+                    value_at("bl_no", top) or "N/A",
+                    _ch03_text_in(line, *cols["cbm"]),
+                    _ch03_text_in(line, *cols["pairs"]),
+                    pretax_txt, total_txt,
+                    _ch03_text_in(line, *cols["invoice_no"]) if "invoice_no" in cols else "",
+                    _ch03_text_in(line, *cols["po_no"]) if "po_no" in cols else "",
+                ]))
+            if page_lines:
+                rows_by_page[page_idx] = page_lines
+    return rows_by_page
+
+
+def _ch03_pages(pdf_path: str) -> List[str]:
+    pages = extract_pages_from_pdf(pdf_path)
+    for page_idx, lines in _ch03_extract_rows(pdf_path).items():
+        if page_idx < len(pages):
+            pages[page_idx] = pages[page_idx] + "\n" + "\n".join(lines)
+    return pages
+
+
+def _ch03_total(text: str) -> Optional[float]:
+    m = _CH03_GRAND_TOTAL_RE.search(text)
+    return _ch25_num(m.group(1).replace(" ", "")) if m else None
+
+
+def _ch03_fmt2(value) -> str:
+    try:
+        v = round(float(value), 2)
+    except (TypeError, ValueError):
+        return str(value)
+    return f"{v:.2f}"
+
+
+def _ch03_default_item() -> Dict:
+    return {
+        "invoice_no": "N/A", "invoice_date": "N/A", "supplier": _CH03_SUPPLIER,
+        "consignee": _CH03_CONSIGNEE, "order_no": "N/A", "arrive_date": "N/A",
+        "bl_no": "N/A", "mbl_no": "N/A", "port_of_loading": "N/A",
+        "port_of_discharge": "N/A", "volume": "N/A", "vessel": "N/A",
+        "container_no": "N/A", "shipper": "N/A",
+    }
+
+
+def parse_ch03(text: str) -> Dict:
+    period_m = _CH03_PERIOD_RE.search(text)
+    invoice_date = (_format_date_en(period_m.group(6), period_m.group(5), period_m.group(4))
+                    if period_m else "N/A")
+    items = []
+    for m in _CH03_ROW_RE.finditer(text):
+        pretax = _ch25_num(m.group("pretax"))
+        total = _ch25_num(m.group("total"))
+        if pretax is None or total is None:
+            continue
+        cbm = _ch25_num(m.group("cbm"))
+        pairs = _ch25_num(m.group("pairs"))
+        volume = f"{_ch03_fmt2(cbm)} CBM / {int(round(pairs)):,} 双" if cbm is not None and pairs is not None else "N/A"
+        invoice_no = m.group("invoice_no")
+        po_no = m.group("po_no")
+        items.append({
+            **_ch03_default_item(),
+            "invoice_no": invoice_no if invoice_no else "N/A",
+            "invoice_date": invoice_date,
+            "description": f"陆运费 {m.group('origin')}-{m.group('dest')}",
+            "amount": round(pretax, 2),
+            "vat": round(total - pretax, 2),
+            "order_no": po_no if po_no else "N/A",
+            "onboard_date": _format_date_en(m.group("d"), m.group("m"), m.group("y")),
+            "bl_no": m.group("bl_no"),
+            "port_of_loading": m.group("origin"),
+            "port_of_discharge": m.group("dest"),
+            "volume": volume,
+            "vessel": m.group("plate"),
+        })
+    return {"header": {}, "items": items}
+
+
+register_supplier(
+    "CH03", _CH03_SUPPLIER,
+    detect_ch03, parse_ch03,
+    extract_total=_ch03_total,
+    page_text=_ch03_pages,
 )
