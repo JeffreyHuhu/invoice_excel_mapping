@@ -2655,6 +2655,11 @@ def _scan_dates_in_text(text: str) -> List[Tuple[datetime.date, int]]:
     return found
 
 
+# 「文字裡任何日期」備援只排除這個年份以前的值：Excel 序號毀損算出來的
+# 日期通常落在 1900 年代初 (Excel 日期序號起點)，這個年份以前視為毀損值。
+_FALLBACK_DATE_YEAR_MIN = 2000
+
+
 def _any_date_in_text(text: Optional[str]) -> Optional[str]:
     """帳單/對帳表文字裡找「任何日期」當發票日期的最後手段：有「到期日」類
     關鍵字在旁邊的優先，否則取文字裡最早的一個 (使用者 2026-11-19)。
@@ -2662,7 +2667,10 @@ def _any_date_in_text(text: Optional[str]) -> Optional[str]:
     40 字內有關鍵字就算)，避免抓到隔壁句子、跟關鍵字無關的另一個日期。"""
     if not text:
         return None
-    candidates = _scan_dates_in_text(text)
+    # 只排除 Excel 序號毀損產生的離譜古代年份 (例如 1902)，不用
+    # _invoice_year_plausible()：那個門檻只抓近 3 年內，會把真正久遠但正確
+    # 的舊帳單日期 (例如 2020 年) 也當成不合理濾掉 (CH19 sample6 實測發現)。
+    candidates = [c for c in _scan_dates_in_text(text) if c[0].year >= _FALLBACK_DATE_YEAR_MIN]
     if not candidates:
         return None
     upper_text = text.upper()

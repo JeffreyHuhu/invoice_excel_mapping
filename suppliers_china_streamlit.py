@@ -3696,9 +3696,32 @@ def parse_ch06_sheets(book) -> List[Dict]:
     return groups
 
 
+def _ch06_sheet_total(rows: List[list]) -> Optional[float]:
+    """「TOTAL:」後面接「HKD」再接金額 (同一列)，取 TOTAL: 右邊第一個數字。"""
+    for row in rows:
+        for i, cell in enumerate(row):
+            if isinstance(cell, str) and "TOTAL" in cell.upper() and ":" in cell:
+                for cell2 in row[i + 1:]:
+                    v = _ch25_num(cell2)
+                    if v:
+                        return round(v, 2)
+    return None
+
+
+def ch06_sheet_totals(book) -> List[Dict]:
+    entries = []
+    for name, rows in book.sheets:
+        if _ch06_find_header(rows) is None:
+            continue  # 「總單」「月結單」等沒有費用表的工作表不查核
+        total = _ch06_sheet_total(rows)
+        if total:
+            entries.append({"invoice_no": None, "sheet": name, "total": total})
+    return entries
+
+
 register_supplier(
     "CH06_HKD", _CH06_SUPPLIER,
-    detect_ch06, None,
+    detect_ch06, None, sheet_totals=ch06_sheet_totals,
     sheet_parse=parse_ch06_sheets,
 )
 
@@ -3825,10 +3848,39 @@ def parse_ch09_sheets(book) -> List[Dict]:
     return groups
 
 
+def _ch09_sheet_total(rows: List[list], cols: Dict[str, int]) -> Optional[float]:
+    for row in rows:
+        if any(isinstance(c, str) and "Final balance" in c for c in row):
+            return _ch25_num(_ch26_cell(row, cols.get("amount")))
+    return None
+
+
+def ch09_sheet_totals(book) -> List[Dict]:
+    """查核：Invoice amount 加總 = Final balance（USD）。「Final balance」列
+    的金額跟品項列的 Invoice amount 同一欄 (新舊版欄位都一樣)。"""
+    entries = []
+    for name, rows in book.sheets:
+        header_idx = None
+        for i, row in enumerate(rows[:40]):
+            if any(isinstance(v, str) and v.strip().rstrip(".") == "Invoice no" for v in row):
+                header_idx = i
+                break
+        if header_idx is None:
+            continue
+        cols = _ch09_header_cols(rows[header_idx])
+        if "amount" not in cols:
+            continue
+        total = _ch09_sheet_total(rows[header_idx + 1:], cols)
+        if total is None:
+            continue
+        entries.append({"invoice_no": None, "sheet": name, "total": round(total, 2)})
+    return entries
+
+
 register_supplier(
     "CH09_USD", _CH09_SUPPLIER,
     detect_ch09_usd, None,
-    sheet_parse=parse_ch09_sheets,
+    sheet_parse=parse_ch09_sheets, sheet_totals=ch09_sheet_totals,
 )
 
 
@@ -4049,10 +4101,75 @@ def parse_ch15_sheets(book) -> List[Dict]:
     return []
 
 
+def _ch15a_total(rows: List[list]) -> Optional[float]:
+    """格式 A 表尾：D 欄 (index 3) 有數字、A 欄空白的那一列就是總額。"""
+    for row in rows:
+        if row and (row[0] in (None, "")) and len(row) > 3:
+            v = _ch25_num(row[3])
+            if v:
+                return round(v, 2)
+    return None
+
+
+def _ch15b_total_transport(rows: List[list], cols: Dict[str, int]) -> Optional[float]:
+    """「运输费用」表尾：A 欄寫「上高」那一列、CNY 欄位的值，是
+    CNY+重箱费+公路运输费用 的合計；另外要加表尾「裝卸費合計」(A 欄空白、
+    裝卸費欄有數字的那一列)。"""
+    shangao = handling = None
+    for row in rows:
+        c0 = str(_ch26_cell(row, 0) or "").strip()
+        if c0 == "上高" and "CNY" in cols:
+            v = _ch25_num(_ch26_cell(row, cols["CNY"]))
+            if v:
+                shangao = v
+        elif not c0 and "装卸费" in cols and handling is None:
+            v = _ch26_cell(row, cols["装卸费"])
+            if v not in (None, ""):
+                handling = _ch25_num(v)
+    if shangao is None or handling is None:
+        return None
+    return round(shangao + handling, 2)
+
+
+def _ch15b_total_towed(rows: List[list]) -> Optional[float]:
+    """「拖车费用」表尾：先數值列、後標籤列 (反過來)，標籤「总金额」那一
+    欄的上一列同欄數值，就是 报关费+VAT 已經算好的總金額。"""
+    for i, row in enumerate(rows):
+        for ci, cell in enumerate(row):
+            if isinstance(cell, str) and _ch06_norm(cell) == "总金额" and i > 0:
+                v = _ch26_cell(rows[i - 1], ci)
+                if v not in (None, ""):
+                    return round(_ch25_num(v), 2)
+    return None
+
+
+def ch15_sheet_totals(book) -> List[Dict]:
+    entries = []
+    sheet_names = {n for n, _ in book.sheets}
+    if "运输费用" in sheet_names or "拖车费用" in sheet_names:
+        for name, rows in book.sheets:
+            if name == "运输费用":
+                cols = _ch15b_cols(next((r for r in rows[:15] if _ch15b_cols(r)), []))
+                total = _ch15b_total_transport(rows, cols) if cols else None
+            elif name == "拖车费用":
+                total = _ch15b_total_towed(rows)
+            else:
+                total = None
+            if total:
+                entries.append({"invoice_no": None, "sheet": name, "total": total})
+        return entries
+    for name, rows in book.sheets:
+        if name == "Sheet1":
+            total = _ch15a_total(rows)
+            if total:
+                entries.append({"invoice_no": None, "sheet": name, "total": total})
+    return entries
+
+
 register_supplier(
     "CH15", _CH15_SUPPLIER,
     detect_ch15, None,
-    sheet_parse=parse_ch15_sheets,
+    sheet_parse=parse_ch15_sheets, sheet_totals=ch15_sheet_totals,
 )
 
 
@@ -4315,6 +4432,14 @@ def _ch10_footer_tax(rows: List[list], start_idx: int) -> Optional[float]:
     return None
 
 
+def _ch10_date_plausible(value) -> bool:
+    """部分帳單的日期欄位可能印錯成很早的年份 (CH10 樣本4 整列印成
+    1902 年，前後列都是 2026 年，應是原帳單人工輸入或轉檔毀損)。這種值
+    不可信，當成缺值處理，沿用上一列的日期 (前一列剛好就是正確答案)。"""
+    year = getattr(value, "year", None)
+    return True if year is None else year >= 2000
+
+
 def _ch10_wide_table_items(sheet_name: str, rows: List[list]) -> List[Dict]:
     h_idx = _ch10_find_header(rows)
     if h_idx is None:
@@ -4354,7 +4479,7 @@ def _ch10_wide_table_items(sheet_name: str, rows: List[list]) -> List[Dict]:
         if not row:
             continue
         date_val = _ch26_cell(row, date_col) if date_col is not None else None
-        if date_val is not None and not isinstance(date_val, str):
+        if date_val is not None and not isinstance(date_val, str) and _ch10_date_plausible(date_val):
             last_date = date_val
         for dc in desc_cols:
             v = _ch26_cell(row, dc)
