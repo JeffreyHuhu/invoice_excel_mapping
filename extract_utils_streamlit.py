@@ -33,7 +33,7 @@ import math
 import datetime
 import calendar
 import threading
-from collections import OrderedDict
+from collections import OrderedDict, Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
@@ -635,15 +635,20 @@ _OCR_PSM_DPI = 400
 
 
 def _ocr_page_with_psm(pdf_path: str, page_index: int, psm: int, contrast: bool = False,
-                        threshold: bool = False) -> str:
+                        threshold: bool = False, lang: Optional[str] = None) -> str:
     """用指定的版面分析模式 (tesseract --psm) 高解析度重新 OCR 一頁。例如
     GALUH 的金額欄跟費用名稱分得很開，預設模式會漏掉整欄金額，psm 6 (整頁
     當成一個文字區塊) 才讀得到。供應商用 register_supplier(ocr_psm=6) 指定。
     threshold：手寫註記/打勾/畫線蓋在印刷字上面時 (顏色通常比印刷黑字淺)，
     灰階+自動對比還是讀不乾淨，二值化 (黑白閾值 130，只留深色印刷字，淺色
     手寫痕跡變白) 常常才讀得到 (2026-11-21 抽查 DHL_VN FEB.2026 有人工核章
-    劃記的帳單)。"""
-    cache_key = (pdf_path, page_index, psm, contrast, threshold)
+    劃記的帳單)。
+    lang (可選)：預設 None 用全域 _OCR_LANG (eng+vie)；中國供應商帳單是純
+    中文表格時 (例如 CH02 格式 B/C) 傳 _CN_OCR_LANG，psm 6 才能把「幣種/
+    費用明細/單價/總價」這種多欄表格逐列讀對 (2026-12-28 實測：psm 3 會把
+    整欄項目名稱、整欄金額分開讀成兩段，列與列對不起來)。"""
+    lang = lang or _OCR_LANG
+    cache_key = (pdf_path, page_index, psm, contrast, threshold, lang)
     cached = _OCR_PSM_CACHE.get(cache_key)
     if cached is not None:
         return cached
@@ -658,7 +663,7 @@ def _ocr_page_with_psm(pdf_path: str, page_index: int, psm: int, contrast: bool 
                 # 灰階 + 自動對比 (contrast=True)：見 invoice_text() 的自我檢查
                 from PIL import ImageOps
                 image = ImageOps.autocontrast(image.convert("L"))
-            text = pytesseract.image_to_string(image, lang=_OCR_LANG, config=f"--psm {psm}") or ""
+            text = pytesseract.image_to_string(image, lang=lang, config=f"--psm {psm}") or ""
         except Exception:
             text = ""
     _cache_put(_OCR_PSM_CACHE, cache_key, text)
@@ -1881,7 +1886,8 @@ def register_supplier(key: str, label: str,
                        ocr_attachments: bool = True,
                        audit_tolerance_fn: Optional[Callable[[str], float]] = None,
                        invoice_page_map: Optional[Callable[[str], Dict[str, List[int]]]] = None,
-                       backfill_fields: Tuple[str, ...] = ()) -> None:
+                       backfill_fields: Tuple[str, ...] = (),
+                       majority_vote_fields: Tuple[str, ...] = ()) -> None:
     """註冊一家供應商。
 
     ocr_attachments (可選，要搭配 invoice_page)：False 時，文字層已經有這家的
@@ -1988,6 +1994,17 @@ def register_supplier(key: str, label: str,
     hiệu) 正確答案就是同一個發票號碼、不同列的 CONSIGNEE 刻意留空，不能套用
     這個補值 (2026-11-24 實測會害 MOL sample12 變錯)，所以預設關閉，只有
     明確列出的供應商才套用。
+
+    majority_vote_fields (可選，multi_page 供應商用)：OCR 掃描檔遇到英數字
+    混合的識別碼 (例如提單號碼) 常常把形近字看錯 (O/Q/0、I/J、1/I 之類)，
+    但看錯的機率不是每頁都一樣——同一個真實值如果在這份帳單裡出現超過
+    1 次 (例如同一個提單涵蓋好幾個貨櫃、每個貨櫃各一頁)，大多數頁應該
+    讀對、只有少數頁讀錯。列出這個欄位後，同一批帳單解析完所有頁面、
+    組好 rows 之後，會把「長度相同、只差 1 個字元」的值視為同一組，用
+    該組裡出現次數最多的那個版本覆蓋掉少數讀錯的版本 (多數決)。只在
+    同一組裡有明顯多數時才覆蓋，完全平手 (例如兩頁都讀成一樣的錯字)
+    救不回來；只出現 1 次的值沒有別的值可以比對，也救不回來——這是
+    OCR 讀錯單一英數字碼的已知限制，不是程式漏洞。預設空 tuple (不套用)。
     """
     if multi_page and invoice_page_map is None:
         invoice_page_map = lambda p, _k=key: generic_multi_page_invoice_pages(p, _k)
@@ -2001,6 +2018,7 @@ def register_supplier(key: str, label: str,
         "ocr_psm": ocr_psm, "ocr_psm_if": ocr_psm_if, "page_text": page_text, "multi_page_pdf": multi_page,
         "ocr_attachments": ocr_attachments, "audit_tolerance_fn": audit_tolerance_fn,
         "invoice_page_map": invoice_page_map, "backfill_fields": backfill_fields,
+        "majority_vote_fields": majority_vote_fields,
         # Excel 供應商一份檔案可能有好幾張對帳單，比對時跟 multi_page 一樣用
         # invoice_no 分組
         "multi_page": multi_page or sheet_parse is not None,
@@ -2262,6 +2280,8 @@ def _parse_multi_page_pdf(pdf_path: str, key: str, **pdfplumber_kwargs) -> List[
     # 不同列的 CONSIGNEE 正確答案就是刻意留空，見 register_supplier() 說明)。
     for field in entry.get("backfill_fields") or ():
         _backfill_missing_field_within_invoice(rows, field)
+    for field in entry.get("majority_vote_fields") or ():
+        _majority_vote_within_batch(rows, field)
     if not rows:
         rows = expand_to_rows({"header": {}, "items": [{}]})
         _fill_missing_invoice_date(rows, pdf_path, None)
@@ -2281,6 +2301,57 @@ def _backfill_missing_field_within_invoice(rows: List[Dict], field: str) -> None
         inv = row.get("invoice_no")
         if inv in known and (not row.get(field) or row.get(field) == NA):
             row[field] = known[inv]
+
+
+def _hamming_distance_one(a: str, b: str) -> bool:
+    """長度相同、恰好只差 1 個字元 (OCR 形近字誤讀的典型特徵，例如
+    O/Q/0、I/J、8/S)。長度不同 (多讀/漏讀字元) 或差 2 個字元以上
+    就不是這種誤讀，不合併，避免把兩個本來就不同的值誤判成同一組。"""
+    if len(a) != len(b) or a == b:
+        return False
+    diff = sum(1 for x, y in zip(a, b) if x != y)
+    return diff == 1
+
+
+def _majority_vote_within_batch(rows: List[Dict], field: str) -> None:
+    """同一批帳單 (multi_page 逐頁各自擷取) 裡，同一個英數字識別碼如果出現
+    超過 1 次 (例如同一個提單涵蓋好幾個貨櫃、每頁各一個)，OCR 通常大多數
+    頁讀對、只有少數頁把某個形近字看錯。把『長度相同、只差 1 個字元』的
+    值歸成同一組，組內用出現次數最多的版本覆蓋掉少數讀錯的版本。
+    只出現 1 次的值找不到別的值比對，或同一組裡完全平手 (例如兩頁都讀成
+    一樣的錯字) 時都不會覆蓋——這是 OCR 誤讀單一字元的已知限制，不是這個
+    函式的問題，見 register_supplier() 的 majority_vote_fields 說明。"""
+    counts = Counter(row.get(field) for row in rows if row.get(field) and row.get(field) != NA)
+    if len(counts) < 2:
+        return
+    groups: List[Dict] = []
+    for value, n in counts.items():
+        target = None
+        for group in groups:
+            if any(_hamming_distance_one(value, v) for v in group["values"]):
+                target = group
+                break
+        if target is None:
+            groups.append({"values": {value}, "total": 0})
+            target = groups[-1]
+        target["values"].add(value)
+        target["total"] += n
+    canonical: Dict[str, str] = {}
+    for group in groups:
+        if len(group["values"]) < 2:
+            continue
+        best = max(group["values"], key=lambda v: (counts[v], v))
+        if counts[best] == max(counts[v] for v in group["values"] if v != best):
+            continue  # 平手，無法判斷哪個才對，不覆蓋
+        for value in group["values"]:
+            if value != best:
+                canonical[value] = best
+    if not canonical:
+        return
+    for row in rows:
+        val = row.get(field)
+        if val in canonical:
+            row[field] = canonical[val]
 
 
 def _drop_duplicate_invoice_pages(page_rows: List[List[Dict]], detect_reopened: bool = False) -> List[Dict]:

@@ -287,5 +287,121 @@
   "BD11_WAGON_USD": {
     "config": {},
     "score": 1.0
+  },
+  "CH11": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH20": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH20_HKD": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH21": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH23": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH25": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH26": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH01": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH02": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH03": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH04": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH05_HKD": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH05_USD": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH06_HKD": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH09_USD": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH15": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH10": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH08": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH12": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH13": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH14": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH16": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH16_HKD": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH17": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH18": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH19": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH22": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH07": {
+    "config": {},
+    "score": 1.0
+  },
+  "CH24": {
+    "config": {},
+    "score": 0.9849624060150376
   }
 }

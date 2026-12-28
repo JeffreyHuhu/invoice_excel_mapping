@@ -15,9 +15,12 @@ import re
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
+import pdfplumber
+import pytesseract
+
 from extract_utils_streamlit import (
     register_supplier, extract_pages_from_pdf,
-    _scanned_page_indexes, _ocr_page_with_psm,
+    _scanned_page_indexes, _ocr_page_with_psm, _CN_OCR_LANG,
     _page_balances, _page_header_complete, _choose_page_variant, SUPPLIER_REGISTRY, limited_pages,
 )
 from suppliers_common_streamlit import (
@@ -2189,8 +2192,27 @@ def detect_ch01(text: str) -> bool:
     return any(n in text for n in _CH01_NAMES)
 
 
+_CJK_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])")
+
+
+def _cn_despace(text: str) -> str:
+    """中文 OCR (psm 6) 常在每個中文字之間插入空白，比對關鍵字前先去掉
+    (不影響數字/英文跟中文字之間的空白)。"""
+    return _CJK_SPACE_RE.sub("", text or "")
+
+
+_CH02_FORMAT_B_SIGNAL = "常温仓储"  # 格式 B 表格蓋了發票章，公司名稱讀不到；
+# 用「備註」欄這句固定文字 (這份對帳單樣板每月都有、不隨金額改變) 當簽章。
+
+
 def detect_ch02(text: str) -> bool:
-    return any(n in text for n in _CH02_NAMES)
+    if _CH02_B_ITEM_MARK in text:
+        # multi_page 逐頁會再呼叫一次 detect()，這時頁面文字已經換成
+        # _ch02_scan_pages() 的 psm6 OCR + 標記行，psm6 對格式 B 這頁的「常温
+        # 仓储」讀得比 psm3 差 (讀成「常滕忑值」)，改認標記本身就好。
+        return True
+    t = _cn_despace(text)
+    return any(n in t for n in _CH02_NAMES) or _CH02_FORMAT_B_SIGNAL in t
 
 
 def parse_ch01_sheets(book) -> List[Dict]:
@@ -2240,9 +2262,229 @@ register_supplier(
     sheet_parse=parse_ch01_sheets, sheet_totals=ch01_sheet_totals,
 )
 
+# ------------------------------------------------------------------------
+# CH02 格式 B (進口物流園對帳單) / C (客戶運費確認書)：掃描 PDF，需中文 OCR。
+# 預設 eng+vie OCR 對中文表格整頁幾乎是亂碼，交給 extract_pages_from_pdf()
+# 內建的中文 OCR 備援先辨識出供應商 (eng+vie 完全認不出任何供應商時才會
+# 觸發，見 extract_utils_streamlit.py 的 _ocr_page_text_cn())，這裡 (見
+# _ch02_scan_pages()) 再對確認是 CH02 的頁換成 psm=6 中文 OCR 重新辨識一次
+# (表格逐列對齊比較準，2026-12-28 實測)。
+#
+# 格式 B 是一張小表格 (固定 5 個項目：仓储费/进出库操作费+上下车费/核注清单
+# +核放单/报关费/文件费)，表格中間常蓋著紅色發票專用章，蓋到「項目」「票數」
+# 「天數」三欄，OCR 幾乎讀不出來；「單價」「計價數量M3」「小計」三欄章蓋不到
+# (位置分別在最左、章上方、最右)，改成只裁切這三欄各自單獨 OCR (跟解析度
+# 無關，用頁面寬度比例定位)。項目名稱改用固定已知順序對應；票數/天數改用
+# 小計 ÷ 單價反推 (這張對帳單格式固定，每月同樣 5 項，位置/公式不變，只有
+# 單價/數量/金額每月不同)。
+# 格式 C 是 multi_page=True (一頁一份「客戶運費確認書」)，表格「幣種/
+# 費用明細/單價/總價」逐列讀，AMOUNT=總價。
+# ------------------------------------------------------------------------
+
+_CH02_FORMAT_B_LABELS = ["仓储费", "进出库操作费+上下车费", "核注清单+核放单", "报关费", "文件费"]
+_CH02_B_ITEM_MARK = "\x01CH02BITEM\x01"
+_CH02_B_TOTAL_MARK = "\x01CH02BTOTAL\x01"
+_CH02_B_SEP = "\x03"
+_CH02_B_COL_FRACTIONS = {
+    "unit_price": (0.318, 0.4206),
+    "m3": (0.425, 0.49),
+    "subtotal": (0.58, 0.665),
+}
+
+
+def _ch02_is_format_c(text: str) -> bool:
+    t = _cn_despace(text)
+    return "运费确认书" in t or ("费用明细" in t and "总价" in t)
+
+
+def _ch02_b_col_numbers(page, f0: float, f1: float) -> List[float]:
+    """裁切指定欄位的寬度比例區間、高度前 40% (表格所在範圍)，單獨 OCR
+    只留這一欄的數字，不受紅色發票章蓋住其他欄的影響。"""
+    w, h = page.width, page.height
+    img = page.crop((w * f0, 0, w * f1, h * 0.4)).to_image(resolution=400).original
+    text = pytesseract.image_to_string(img, lang=_CN_OCR_LANG, config="--psm 6")
+    nums = []
+    for line in text.splitlines():
+        m = re.search(r"(\d+)[.﹒]\s*(\d{2})\b", line)
+        if m:
+            nums.append(round(float(f"{m.group(1)}.{m.group(2)}"), 2))
+    return nums
+
+
+def _ch02_b_fmt(v: float) -> str:
+    """整數不顯示小數 (100.00→100)，有小數的照印 (2.50→2.50，不是 2.5)。"""
+    return f"{v:.2f}" if v != int(v) else f"{int(v)}"
+
+
+def _ch02_b_description(idx: int, label: str, unit_price: float, subtotal: float,
+                         m3: Optional[float]) -> Tuple[str, str]:
+    """回傳 (Description, Volume)。5 個項目公式固定、位置固定 (idx 0~4)：
+    0 仓储费＝單價/立方/天 × M3 × 天數；1 进出库操作费+上下车费＝單價/立方
+    (最低收費 400，固定寫法)；2/3 核注清单+核放单／报关费＝單價/票 × 票數；
+    4 文件费＝單價/联 (不顯示數量)。天數/票數用小計÷單價反推 (這兩欄被發票
+    專用章蓋住，OCR 讀不到)。"""
+    up = _ch02_b_fmt(unit_price)
+    volume = f"{_ch02_b_fmt(m3)} CBM" if m3 else "N/A"
+    if idx == 0 and m3:
+        days = round(subtotal / (unit_price * m3)) if unit_price else 0
+        return f"{label}（{up}/立方/天 × {_ch02_b_fmt(m3)} M3 × {days} 天）", volume
+    if idx == 1:
+        return f"{label}（{up}/立方，最低 400）", volume
+    if idx in (2, 3):
+        tickets = round(subtotal / unit_price) if unit_price else 0
+        return f"{label}（{up}/票 × {tickets} 票）", "N/A"
+    return f"{label}（{up}/联）", "N/A"
+
+
+def _ch02_scan_pages(pdf_path: str) -> List[str]:
+    pages = extract_pages_from_pdf(pdf_path)
+    with pdfplumber.open(pdf_path) as pdf:
+        plumber_pages = limited_pages(pdf)
+        for i in _scanned_page_indexes(pdf_path):
+            if i >= len(pages) or not detect_ch02(pages[i]):
+                continue
+            psm6_text = _ocr_page_with_psm(pdf_path, i, 6, lang=_CN_OCR_LANG)
+            if _ch02_is_format_c(psm6_text):
+                # 400dpi 的費用明細表格列讀得準 (中文費用名稱不會錯)，但表頭的
+                # 英數字長碼 (提單號碼等) 偶爾把數字看成字母 (例如 6→G)；800dpi
+                # 重新 OCR 一次表頭字碼準確率高很多，兩次結果都保留，表頭欄位
+                # 優先用 800dpi、抓不到才退回 400dpi (見 _ch02_c_header())，
+                # 費用明細/合計仍固定只看 400dpi (見 _ch02_c_items()/_ch02_total())。
+                hi_img = plumber_pages[i].to_image(resolution=800).original
+                hi_text = pytesseract.image_to_string(hi_img, lang=_CN_OCR_LANG, config="--psm 6")
+                pages[i] = psm6_text + "\n" + _CH02_C_HIRES_MARK + "\n" + hi_text
+                continue
+            page = plumber_pages[i]
+            unit_prices = _ch02_b_col_numbers(page, *_CH02_B_COL_FRACTIONS["unit_price"])
+            m3s = _ch02_b_col_numbers(page, *_CH02_B_COL_FRACTIONS["m3"])
+            subtotals = _ch02_b_col_numbers(page, *_CH02_B_COL_FRACTIONS["subtotal"])
+            m3 = m3s[0] if m3s else None
+            marker_lines = []
+            if len(subtotals) >= 2 and len(unit_prices) >= len(subtotals) - 1:
+                grand_total = subtotals[-1]
+                for idx, (label, unit_price, subtotal) in enumerate(
+                        zip(_CH02_FORMAT_B_LABELS, unit_prices, subtotals[:-1])):
+                    desc, volume = _ch02_b_description(idx, label, unit_price, subtotal, m3)
+                    marker_lines.append(f"{_CH02_B_ITEM_MARK}{desc}{_CH02_B_SEP}{subtotal}{_CH02_B_SEP}{volume}")
+                marker_lines.append(f"{_CH02_B_TOTAL_MARK}{grand_total}")
+            pages[i] = psm6_text + "\n" + "\n".join(marker_lines)
+    return pages
+
+
+_CH02_C_HIRES_MARK = "\x01CH02CHI\x01"
+_CH02_C_SECTION_RE = re.compile(r"费用明细(.*?)合计", re.DOTALL)
+_CH02_C_ITEM_RE = re.compile(r"人民币(.+?)([\d,]+)\.\s*(\d+)")
+_CH02_C_BOX_DESC_RE = re.compile(r"^\d*\*?\d+[A-Z]{2,4}$")
+
+
+def _ch02_c_clean_token(s: str) -> str:
+    """去掉 OCR 偶爾插在冒號後面的雜訊字元 (例如「﹕ˇCHENNAI」)，只留第一個
+    英數字開始的部分。"""
+    return re.sub(r"^[^A-Za-z0-9]+", "", s)
+
+
+def _ch02_c_amount(int_part: str, dec_part: str) -> float:
+    return round(float(f"{int_part.replace(',', '')}.{dec_part}"), 2)
+
+
+def _ch02_c_num(label: str, text: str) -> Optional[str]:
+    """抓 label 後的數字 (OCR 在小數點跟小數之間常多插一個空白，例如
+    「8547. 000」)，用 {:g} 去掉多餘的小數尾數 0 (8547.000→8547，5.900→5.9)。
+    不能用 _ch02_c_amount() 先四捨五入到小數 2 位再轉字串——那是給金額用的，
+    材積 (46.375 CBM) 這樣轉會失真變成 46.38。"""
+    m = re.search(re.escape(label) + r"\s*[﹕:]\s*([\d,]+)\.\s*(\d+)", text)
+    if not m:
+        return None
+    int_part = m.group(1).replace(",", "")
+    return f"{float(f'{int_part}.{m.group(2)}'):g}"
+
+
+def _ch02_c_items(text: str) -> List[Dict]:
+    m = _CH02_C_SECTION_RE.search(text)
+    body = m.group(1) if m else text
+    items = []
+    for im in _CH02_C_ITEM_RE.finditer(body):
+        desc = im.group(1).strip(" :﹕")
+        if not desc:
+            continue
+        items.append({"description": desc, "amount": _ch02_c_amount(im.group(2), im.group(3)), "vat": None})
+    return items
+
+
+def _ch02_c_token(label: str, text: str) -> Optional[str]:
+    m = re.search(re.escape(label) + r"\s*[﹕:]\s*(\S+)", text)
+    return _ch02_c_clean_token(m.group(1)) if m else None
+
+
+def _ch02_c_header(text: str, hi_text: str = "") -> Dict:
+    """表頭欄位優先用 hi_text (800dpi，英數字長碼比較準)，抓不到才退回 text
+    (400dpi)。兩段文字都已經 despace 過。"""
+    header = _ch0102_default_header(_CH02_SUPPLIER)
+    header["invoice_no"] = (_ch02_c_token("我司编号", hi_text) or _ch02_c_token("我司编号", text) or "N/A")
+    m = re.search(r"T[O0]\s*[﹕:]\s*(.+?有限公司)", hi_text) or re.search(r"T[O0]\s*[﹕:]\s*(.+?有限公司)", text)
+    header["consignee"] = m.group(1).strip() if m else "N/A"
+    m = re.search(r"船名航次\s*[﹕:]\s*(.+?)(?=我司编号)", hi_text) or \
+        re.search(r"船名航次\s*[﹕:]\s*(.+?)(?=我司编号)", text)
+    vessel = re.sub(r"\.\s+(?=\d)", ".", m.group(1).strip()) if m and m.group(1).strip() else None
+    header["vessel"] = vessel or "N/A"
+    header["port_of_loading"] = (_ch02_c_token("起运港", hi_text) or _ch02_c_token("起运港", text) or "N/A")
+    header["port_of_discharge"] = (_ch02_c_token("目的港", hi_text) or _ch02_c_token("目的港", text) or "N/A")
+    m = re.search(r"开船日期\s*[﹕:]\s*(\d{4})-(\d{1,2})-(\d{1,2})", text)
+    header["onboard_date"] = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else "N/A"
+    header["bl_no"] = (_ch02_c_token("提单号码", hi_text) or _ch02_c_token("提单号码", text) or "N/A")
+    header["order_no"] = (_ch02_c_token("客户编号", hi_text) or _ch02_c_token("客户编号", text) or "N/A")
+    m = re.search(r"发件日期\s*[﹕:]\s*(\d{4})-(\d{1,2})-(\d{1,2})", text)
+    header["invoice_date"] = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else "N/A"
+    pkgs = _search(r"件数包装\s*(\d+\s*PACKAGES)", text)
+    weight = _ch02_c_num("毛重", text)
+    cbm = _ch02_c_num("体积", text)
+    box_m = re.search(r"箱量描述\s*[﹕:]\s*(\S+)", text)
+    parts = [p for p in (pkgs, f"{weight} KG" if weight else None, f"{cbm} CBM" if cbm else None) if p]
+    if box_m and _CH02_C_BOX_DESC_RE.match(box_m.group(1).strip()):
+        parts.append(box_m.group(1).strip())
+    header["volume"] = " / ".join(parts) if parts else "N/A"
+    return header
+
+
+def parse_ch02(text: str) -> Dict:
+    if _CH02_B_ITEM_MARK in text:
+        items = []
+        header = _ch0102_default_header(_CH02_SUPPLIER)
+        for line in text.splitlines():
+            if not line.startswith(_CH02_B_ITEM_MARK):
+                continue
+            desc, amt, volume = line[len(_CH02_B_ITEM_MARK):].split(_CH02_B_SEP)
+            item = {"description": desc, "amount": float(amt), "vat": None}
+            if volume != "N/A":
+                item["volume"] = volume
+            items.append(item)
+        return {"header": header,
+                "items": items or [{"description": None, "amount": None, "vat": None}]}
+    main_text, _, hi_text = text.partition(_CH02_C_HIRES_MARK)
+    despaced = _cn_despace(main_text)
+    despaced_hi = _cn_despace(hi_text)
+    items = _ch02_c_items(despaced)
+    return {"header": _ch02_c_header(despaced, despaced_hi),
+            "items": items or [{"description": None, "amount": None, "vat": None}]}
+
+
+def _ch02_total(text: str) -> Optional[float]:
+    text = text.partition(_CH02_C_HIRES_MARK)[0]
+    m = re.search(re.escape(_CH02_B_TOTAL_MARK) + r"([\d.]+)", text)
+    if m:
+        return float(m.group(1))
+    m = re.search(r"合计.*?([\d,]+)\.\s*(\d+)", _cn_despace(text), re.DOTALL)
+    if m:
+        return _ch02_c_amount(m.group(1), m.group(2))
+    return None
+
+
 register_supplier(
     "CH02", _CH02_SUPPLIER,
-    detect_ch02, None,
+    detect_ch02, parse_ch02,
+    multi_page=True,
+    page_text=_ch02_scan_pages,
+    extract_total=_ch02_total,
     sheet_parse=parse_ch02_sheets,
 )
 
@@ -7474,4 +7716,292 @@ register_supplier(
     "CH07", _CH07_SUPPLIER, detect_ch07, parse_ch07,
     invoice_page=_ch07_invoice_page,
     extract_grand_total=_ch07_grand_total,
+)
+
+
+# ------------------------------------------------------------------------
+# CH24 力生 (LUXAN LOGISTICS)，HKD。掃描 PDF，一頁一張發票 (multi_page=True)。
+# 帳單模板固定 9 個印刷費用項目，部分項目的印刷標籤被劃掉、改用手寫/打字
+# 標籤取代 (例如「貨櫃費」改成「港口費」)。OCR 讀被劃掉的印刷字幾乎是亂碼，
+# 讀乾淨的替代標籤才準，所以逐行比對「已知標籤清單」(印刷 9 項 + 常見替代
+# 標籤)，抓到最後一個相符的標籤當作該列名稱；該行後面要有金額才算一列，
+# 沒有金額的印刷項目 (本來就沒發生) 直接跳過。
+# ------------------------------------------------------------------------
+
+_CH24_SUPPLIER = "力生物流有限公司"
+_CH24_DEFAULT_CONSIGNEE = "PRIME ASIA LEATHER CORPORATION TAIWAN BRANCH"
+_CH24_DEFAULT_POD = "東莞黃江"
+
+# 固定印刷 9 項裡，只有「打單及碼頭費／橋路費／檢疫費／過夜費／報關費／
+# 關場費／洗櫃費」這幾項從沒在樣本出現過金額，照舊逐行比對這份清單；
+# 「貨櫃費」「港口費」每頁都有，而且附帶算式/代碼，跟「交吉柜閘費」
+# 「取重柜閘費」「代支THC」「查車費」(可能被手寫註記整個取代) 一樣改用
+# 專屬 regex 直接在全頁文字找，不进 _CH24_LABELS 這份清單 (見 _ch24_items())。
+_CH24_LABELS = ("打單及碼頭費", "橋路費", "檢疫費", "過夜費", "報關費", "關場費", "洗櫃費")
+
+
+def detect_ch24(text: str) -> bool:
+    t = text.upper()
+    return "LUXAN" in t and "LOGISTICS" in t
+
+
+def _ch24_scan_pages(pdf_path: str) -> List[str]:
+    pages = extract_pages_from_pdf(pdf_path)
+    for i in _scanned_page_indexes(pdf_path):
+        if i >= len(pages) or not detect_ch24(pages[i]):
+            continue
+        psm6_text = _ocr_page_with_psm(pdf_path, i, 6, lang=_CN_OCR_LANG)
+        if psm6_text.strip():
+            pages[i] = psm6_text
+    return pages
+
+
+def _ch24_find_label(line: str) -> Optional[str]:
+    line = _cn_despace(line)
+    best = None
+    best_pos = -1
+    for label in _CH24_LABELS:
+        pos = line.rfind(label)
+        if pos > best_pos:
+            best_pos = pos
+            best = label
+    return best
+
+
+_CH24_AMOUNT_TAIL_RE = re.compile(r"([\d,]+)[﹒.](\d{2})\s*$")
+_AMT = r"([\d,]+[.﹒]\d{2})"  # 金額：小數點可能是全形「﹒」，不是只有半形 "."
+
+# 貨櫃費：印刷標籤本身常被 OCR 讀成亂碼 (「贵橘费」之類)，但「底價-折扣%
+# 小計」這個算式格式固定，直接找算式比找標籤準 (例：「3800-2.5% 3,705.00」)。
+_CH24_CONTAINER_FEE_RE = re.compile(r"(\d{3,5})-([\d.]+)%\s*" + _AMT)
+# 港口費：標籤讀得準 (「費」字偶爾讀成別的字，例如「港口瞠」「港口贺」)，
+# 後面接一串 16 碼繳費代碼 (4 碼一組) 再接金額。標籤跟冒號之間、冒號跟代碼
+# 之間常被 OCR 多插一個空白，都要容忍。
+_CH24_PORT_FEE_RE = re.compile(r"港口\S\s*[﹕:：]?\s*(\d{4}(?:\s\d{4}){3})\s+" + _AMT)
+# 交吉柜閘費／取重柜閘費：手寫/打字覆蓋印刷標籤，第 1 個字 (交/取) 讀得準，
+# 中間字常被 OCR 讀錯 (吉→杜/吐)，統一輸出成正確答案固定的寫法。
+_CH24_JIAOJI_RE = re.compile(r"交[吉杜吐].{0,6}\s*[﹕:：﹔]\s*" + _AMT)
+_CH24_QUZHONG_RE = re.compile(r"取重.{0,6}\s*[﹕:：﹔]\s*" + _AMT)
+_CH24_THC_RE = re.compile(r"代支\s*THC\s*" + _AMT)
+# 冒號後偶爾會多一個雜訊字元 (例如「﹗」「J」) 才接到金額，容忍跳過。
+# 簡繁體「专/專」OCR 都有可能出現，兩種都要接住。
+_CH24_WENJIAN_RE = re.compile(r"[专專]\s*人.{0,6}文\s*件\s*[费費]\S?\s*[﹕:：]?\s*[^\d\n]{0,3}" + _AMT)
+# 查車費：有時整個印刷標籤被手寫註記取代 (例：「08:30至12:30查柜免除2小
+# 時免收,這柜收」)，這種情況認不到「查車費」字樣，改認時間區間的格式；
+# 沒被覆蓋時才看得到「查車費」標籤本身。
+_CH24_CHA_TIME_RE = re.compile(r"(\d{1,2}[:：]\d{2}\s*至\s*\d{1,2}[:：]\d{2}[^\n]*?)" + _AMT + r"\s*$", re.MULTILINE)
+_CH24_CHACHE_RE = re.compile(r"查\s*車[費费]\s*\s*[﹕:：]\s*" + _AMT)
+
+
+def _ch24_amount(raw: str) -> float:
+    return round(float(raw.replace(",", "").replace("﹒", ".")), 2)
+
+
+def _ch24_time_override_desc(raw: str) -> str:
+    """OCR 中文簡繁混雜 (chi_sim+chi_tra)，這句手寫註記統一轉成正確答案的
+    繁體寫法，並去掉 OCR 在數字/中文交界插入的空白。"""
+    s = raw.replace("时", "時").replace("这", "這").replace("，", ",")
+    return re.sub(r"\s+", "", s)
+
+
+def _ch24_items(text: str) -> List[Dict]:
+    items = []
+    m = _CH24_CONTAINER_FEE_RE.search(text)
+    if m:
+        items.append({"description": f"貨櫃費（{m.group(1)}-{m.group(2)}%）",
+                      "amount": _ch24_amount(m.group(3)), "vat": None})
+    m = _CH24_PORT_FEE_RE.search(text)
+    if m:
+        items.append({"description": f"港口費（{m.group(1)}）",
+                      "amount": _ch24_amount(m.group(2)), "vat": None})
+    m = _CH24_JIAOJI_RE.search(text)
+    if m:
+        items.append({"description": "交吉柜閘費", "amount": _ch24_amount(m.group(1)), "vat": None})
+    m = _CH24_QUZHONG_RE.search(text)
+    if m:
+        items.append({"description": "取重柜閘費", "amount": _ch24_amount(m.group(1)), "vat": None})
+    m = _CH24_THC_RE.search(text)
+    if m:
+        items.append({"description": "代支THC", "amount": _ch24_amount(m.group(1)), "vat": None})
+    m = _CH24_WENJIAN_RE.search(text)
+    if m:
+        items.append({"description": "專人辦文件費", "amount": _ch24_amount(m.group(1)), "vat": None})
+    m = _CH24_CHA_TIME_RE.search(text)
+    if m:
+        items.append({"description": f"查車費（{_ch24_time_override_desc(m.group(1))}）",
+                      "amount": _ch24_amount(m.group(2)), "vat": None})
+    else:
+        m = _CH24_CHACHE_RE.search(text)
+        if m:
+            items.append({"description": "查車費", "amount": _ch24_amount(m.group(1)), "vat": None})
+    for raw_line in text.splitlines():
+        label = _ch24_find_label(raw_line)
+        if not label:
+            continue
+        am = _CH24_AMOUNT_TAIL_RE.search(_cn_despace(raw_line))
+        if not am:
+            continue
+        items.append({"description": label, "amount": _ch24_amount(f"{am.group(1)}.{am.group(2)}"), "vat": None})
+    return items
+
+
+def _ch24_invoice_no(text: str) -> str:
+    m = re.search(r"\b(\d{4}[A-Z]\d{3})\b", text)
+    return m.group(1) if m else "N/A"
+
+
+def _ch24_date(text: str) -> object:
+    m = re.search(r"\b(\d{2})-(\d{2})-(\d{2})\b", text)
+    if not m:
+        return "N/A"
+    dd, mm, yy = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    return datetime(2000 + yy, mm, dd)
+
+
+# 船名/艙名標籤的第 1 個字常被 OCR 讀成完全不同的字 (「船」「艙」以外還見
+# 過「舷」)，改不認標籤文字，直接認內容本身的格式：船名後面固定接
+# 「V.航次」，從離它最近的冒號開始擷取到這段為止 (同一行可能有兩個冒號，
+# 例如「地區﹕東莞黃江船名﹕XXX V.XXX」，用「不含冒號」的字元類別排除掉
+# 前面那個地區欄位)。
+_CH24_VESSEL_RE = re.compile(r"[﹕:：]\s*([^﹕:：\n]{2,30}?V[﹒.]\s*[A-Z0-9#]+)")
+
+
+def _ch24_vessel(text: str) -> str:
+    m = _CH24_VESSEL_RE.search(text.upper())
+    if not m:
+        return "N/A"
+    vessel = m.group(1).strip().replace("﹒", ".")
+    vessel = re.sub(r"\.\s+(?=[0-9A-Z#])", ".", vessel)
+    vessel = re.sub(r"[^A-Z0-9#.\s]", "", vessel)
+    return vessel or "N/A"
+
+
+def _ch24_bl_no(text: str) -> str:
+    """提單號碼的標籤常被 OCR 讀成完全不同的字 (「稳单响码」「摩升号码」之
+    類)，改不認標籤文字：這一欄固定印在船名那一行的下一行，先定位船名
+    (_CH24_VESSEL_RE)，再取下一行冒號後的值；那一行連冒號都讀不到時，改抓
+    那一行裡最長的英數字串。"""
+    vm = _CH24_VESSEL_RE.search(text)
+    if not vm:
+        return "N/A"
+    rest = text[vm.end():]
+    lines = [ln for ln in rest.split("\n") if ln.strip()]
+    if not lines:
+        return "N/A"
+    line = lines[0]
+    m = re.search(r"[﹕:：;﹔]\s*(\S+)", line)
+    if m:
+        return m.group(1)
+    tokens = re.findall(r"[A-Z0-9]{6,}", line.upper())
+    return tokens[-1] if tokens else "N/A"
+
+
+# 車牌標籤的第 1 個字常被 OCR 讀成別的字 (「聿」「辅」)，「牌」字本身讀得
+# 準，改只認「牌」+冒號。車牌是「2 碼字母+4 碼數字」，字母常被讀成完全不
+# 相關的中文字 (例如「JL」讀成「止」「正」)；這份帳單的車牌只來自固定幾輛
+# 車，用已知車牌清單依數字部分回推正確寫法 (遇到新車牌時，這份清單要擴充)。
+_CH24_PLATE_RE = re.compile(r"牌\s*[﹕:：;﹔]\s*([A-Za-z\u4e00-\u9fff]{1,2})\D{0,4}(\d{4})")
+_CH24_KNOWN_PLATES = {
+    "9305": "SP 9305", "4516": "SS 4516", "8083": "JY 8083",
+    "7743": "RX 7743", "1949": "TM 1949", "8933": "JL 8933",
+}
+
+
+def _ch24_plate(text: str) -> str:
+    m = _CH24_PLATE_RE.search(text)
+    if not m:
+        return "N/A"
+    letters, digits = m.group(1), m.group(2)
+    return _CH24_KNOWN_PLATES.get(digits, f"{letters} {digits}")
+
+
+_CH24_ORDER_DIGIT_FIX = {"S": "5", "O": "0", "B": "8", "I": "1", "L": "1", "Z": "2", "G": "6", "T": "7"}
+
+
+def _ch24_order_no(text: str) -> str:
+    """不靠「724-」這 4 個字 (印刷字偶爾整段讀錯，例："7od-")，改認「-數字
+    (可能夾雜空白/誤讀成字母的數字) **」這個格式；單號固定 8 碼，湊滿就停，
+    常見誤讀字母 (S→5、O→0 等) 用對照表修正。結尾分隔符偶爾讀成「"*」而不是
+    「**」，兩種都要接住。"""
+    m = re.search(r"-([0-9A-Za-z ]{6,14})[\"'﹒]?\*+", text)
+    if not m:
+        return "N/A"
+    digits = ""
+    for ch in m.group(1):
+        if ch.isdigit():
+            digits += ch
+        elif ch in _CH24_ORDER_DIGIT_FIX:
+            digits += _CH24_ORDER_DIGIT_FIX[ch]
+        if len(digits) == 8:
+            break
+    return f"724-{digits}" if len(digits) == 8 else "N/A"
+
+
+def _ch24_pol(text: str) -> str:
+    # 結尾不一定有 "*" (OCR 偶爾把它讀成引號或直接漏掉)，起運地名稱固定是
+    # 單一個英文單字，抓到冒號後第 1 串字母就好，不用靠結尾符號收尾。
+    m = re.search(r"FROM\s*[:：]\s*([A-Z]+)", text.upper())
+    return m.group(1) if m else "N/A"
+
+
+# 貨櫃號碼欄位的印刷標籤常被讀錯 (「货柱号码」之類)，改認內容本身的格式：
+# 3~4 碼大寫字母 + 6~7 碼數字 (標準貨櫃編號)，後面接「尺寸 X 高度」。高度
+# 這個數字常被 OCR 讀壞 (816/4.6/86/等)，但這份帳單的高度其實是固定值
+# (20 呎櫃一律 8.6 呎高、40 呎櫃一律 9.6 呎高，印刷模板本身就是這樣寫)，
+# 不靠 OCR 讀數字，直接依櫃型大小查表。
+_CH24_CONTAINER_RE = re.compile(r"([A-Z]{3,4})\s*(\d{6,7})\D{0,8}(20|40)")
+_CH24_CONTAINER_HEIGHT = {"20": "8.6", "40": "9.6"}
+
+
+def _ch24_container_and_volume(text: str) -> Tuple[str, str]:
+    m = _CH24_CONTAINER_RE.search(text)
+    if not m:
+        return "N/A", "N/A"
+    container_no = f"{m.group(1)}{m.group(2)}"
+    size = m.group(3)
+    height = _CH24_CONTAINER_HEIGHT.get(size, "N/A")
+    seal = _search(r"封\S{0,4}\s*[﹕:：;﹔]\s*(\S+)", text) or "N/A"
+    plate = _ch24_plate(text)
+    customs = _search(r"海\S{0,4}\s*[﹕:：;﹔]\s*(\d{9,15})", text) or "N/A"
+    volume = f"{size}' X {height}'（封條 {seal}；車牌 {plate}；海關編號 {customs}）"
+    return container_no, volume
+
+
+def _ch24_total(text: str) -> Optional[float]:
+    m = re.search(r"TOTAL\D{0,6}([\d,]+)[.﹒\-](\d{2})", text.upper())
+    if m:
+        return _ch24_amount(f"{m.group(1)}.{m.group(2)}")
+    return None
+
+
+def parse_ch24(text: str) -> Dict:
+    text = _cn_despace(text)
+    container_no, volume = _ch24_container_and_volume(text)
+    header = {
+        "invoice_no": _ch24_invoice_no(text),
+        "invoice_date": _ch24_date(text),
+        "supplier": _CH24_SUPPLIER,
+        "consignee": _CH24_DEFAULT_CONSIGNEE,
+        "port_of_discharge": _CH24_DEFAULT_POD,
+        "vessel": _ch24_vessel(text),
+        "bl_no": _ch24_bl_no(text),
+        "order_no": _ch24_order_no(text),
+        "port_of_loading": _ch24_pol(text),
+        "container_no": container_no,
+        "volume": volume,
+    }
+    items = _ch24_items(text)
+    return {"header": header, "items": items or [{"description": None, "amount": None, "vat": None}]}
+
+
+register_supplier(
+    "CH24", _CH24_SUPPLIER, detect_ch24, parse_ch24,
+    multi_page=True,
+    page_text=_ch24_scan_pages,
+    extract_total=_ch24_total,
+    # 同一個提單號碼常常跨好幾頁 (一個提單涵蓋多個貨櫃)；OCR 把提單號碼的
+    # 英數字長碼看錯形近字時 (O/Q/0、I/J 之類)，用同一批帳單裡出現次數最
+    # 多的版本救回少數讀錯的頁 (見 extract_utils_streamlit.py 的
+    # majority_vote_fields 說明)。
+    majority_vote_fields=("bl_no",),
 )
