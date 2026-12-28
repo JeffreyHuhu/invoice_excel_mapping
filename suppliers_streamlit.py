@@ -159,8 +159,8 @@ SUPPLIER_NUMBERS = {
     "BD05_OPL_USD": ("BD05", "100029227", "Oriental Power Logistics Co., Ltd."),
     "BD07_JANE_TRADING": ("BD07", "100020986", "Jane Trading Corporation Ltd."),
     "BD10_AR_EXPRESS": ("BD10", "100032197", "M/S A.R.EXPRESS"),
-    # 廠商代號未知 (使用者的修改說明沒有給 1224 資料夾代號)，待確認
-    "BD11_WAGON_USD": ("BD11", "", "TRANS WAGON INTERNATIONAL CO.,LTD"),
+    # 廠商代號暫定 (使用者的修改說明沒有給 1224 資料夾代號)，等使用者確認後要改
+    "BD11_WAGON_USD": ("BD11", "999999999(暫定)", "TRANS WAGON INTERNATIONAL CO.,LTD"),
 }
 
 for _key, (_number, _vendor_code, _name) in SUPPLIER_NUMBERS.items():

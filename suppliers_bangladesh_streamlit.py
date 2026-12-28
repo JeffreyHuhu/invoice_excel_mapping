@@ -1602,8 +1602,13 @@ register_supplier(
 # CONSIGNEE/INVOICE DATE 那一列跟右欄的 INVOICE DATE 標籤 OCR 後黏成一行
 # (例如 "BANGLADESH POU HUNG INDUSTRIAL LTD INVOICE DATE 04-21-2026")，
 # CONSIGNEE 取這一行「INVOICE DATE」前面的文字。
-# 注意：這家跟越南 VN01 TRANS_WAGON (TRANS WAGON WAREHOUSE AND LOGISTIC
-# CORPORATION) 公司名稱相似但是不同公司，供應商代號不可共用/混用。
+# 注意：「TRANS WAGON INTERNATIONAL CO.,LTD／WAGON GROUP」可能每個收貨國家
+# 各自開票 (越南 VN01 TRANS_WAGON 的帳單也用過同一個公司全名)，不能只靠公司
+# 名稱判斷要歸哪一家供應商；要依帳單內容 (收貨人/目的港/語言) 判斷國家歸屬。
+# 這裡 BD11 只收「孟加拉線」：帳單同時要有 FREIGHT INVOICE + 孟加拉收貨地址
+# (BANGLADESH／CHITTAGONG) 才算，單純公司名稱比對不夠 (2026-12-28)。日後如果
+# 出現別國 (例如印尼、緬甸) 的同公司格式帳單，要各自新增供應商、各自判斷該國
+# 關鍵字，不要套用 BD11 的規則。
 # ===========================================================================
 
 _BD11_SUPPLIER = "TRANS WAGON INTERNATIONAL CO.,LTD"
@@ -1619,7 +1624,12 @@ def _bd11_page_text(pdf_path: str) -> List[str]:
 
 def detect_bd11(text: str) -> bool:
     upper = text.upper()
-    return "FREIGHT INVOICE" in upper and "TRANS WAGON INTERNATIONAL" in upper
+    is_this_company = "FREIGHT INVOICE" in upper and (
+        "TRANS WAGON INTERNATIONAL" in upper or "WAGON GROUP" in upper)
+    # 同一家公司可能對不同收貨國家各自開票；只認孟加拉線 (收貨地址/目的港
+    # 有 BANGLADESH 或 CHITTAGONG)，避免搶到其他國家同公司的帳單。
+    is_bangladesh = "BANGLADESH" in upper or "CHITTAGONG" in upper
+    return is_this_company and is_bangladesh
 
 
 def _bd11_invoice_page(text: str) -> bool:

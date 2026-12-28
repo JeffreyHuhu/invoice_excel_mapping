@@ -4092,10 +4092,11 @@ def detect_trans_wagon(text: str) -> bool:
     upper = text.upper()
     if "KINGDOM OF CAMBODIA" in upper or "L001-103007369" in text:
         return False
-    # 孟加拉 BD11 "TRANS WAGON INTERNATIONAL CO.,LTD" (WAGON GROUP，香港/台灣
-    # 公司) 的 FREIGHT INVOICE 也含 "TRANS WAGON" 字樣，但不是這裡的越南供應商
-    # (CÔNG TY TNHH LIÊN VẬN QUỐC TẾ)；用孟加拉帳單獨有的「FREIGHT INVOICE +
-    # CHITTAGONG」組合排除 (2026-12-26)。
+    # "TRANS WAGON INTERNATIONAL CO.,LTD／WAGON GROUP" 可能每個收貨國家各自
+    # 開票 (孟加拉線另外登記 BD11_WAGON_USD)，不能只靠公司名稱判斷歸屬，要依
+    # 帳單內容排除：孟加拉帳單是英文 FREIGHT INVOICE + 收貨地址
+    # BANGLADESH/CHITTAGONG，不是這裡的越南供應商 (CÔNG TY TNHH LIÊN VẬN
+    # QUỐC TẾ) (2026-12-26)。
     if "FREIGHT INVOICE" in upper and "CHITTAGONG" in upper:
         return False
     # 中國 CH05-TRANS WAGON_HKD "TRANS WAGON INT'L (HK) CO.,LTD" 進口雜費 INVOICE
