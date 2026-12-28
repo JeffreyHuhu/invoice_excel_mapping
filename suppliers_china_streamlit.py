@@ -4575,7 +4575,9 @@ _CH10_PDF_DATE_RE = re.compile(r"开票日期[：:]\s*(\d{4})年(\d{1,2})月(\d{
 _CH10_PDF_ITEM_RE = re.compile(
     r"^(?P<desc>.+?)\s+(?:(?P<unit>月|次|票|批|件|年|台|吨|艘|箱)\s+)?(?P<qty>[\d.]+)\s+"
     r"(?P<price>[\d.]+)\s+(?P<amount>[\d.]+)\s+(?P<rate>免税|\d+(?:\.\d+)?%)\s+(?P<vat>\*+|[\d.]+)$")
-_CH10_PDF_GRAND_RE = re.compile(r"（小写）[¥￥]?\s*([\d,]+\.?\d*)")
+# 「（小写）」跟金額中間可能有空白在符號前面 (CH22 dzfp_ 全電發票樣本：
+# 「（小写） ¥1088.00」)，符號前後都容許空白。
+_CH10_PDF_GRAND_RE = re.compile(r"（小写）\s*[¥￥]?\s*([\d,]+\.?\d*)")
 
 
 def _parse_cn_vat_invoice_pdf(text: str) -> Dict:
@@ -7001,4 +7003,237 @@ register_supplier(
     "CH19", _CH19_SUPPLIER,
     detect_ch19, None,
     sheet_parse=parse_ch19_sheets, sheet_totals=ch19_sheet_totals,
+)
+
+
+# ===========================================================================
+# CH22 美集物流运输(中国)有限公司 (APL Logistics；上海／福州分公司) (RMB)。
+# 格式 A (发票明细/账单，上海 SHAL…／福州 FOOL…)：帳單模板用大量重疊的
+# 空白佔位字元當底線，實際文字疊圖在上面，預設 extract_text() 排序時會把
+# 這些空白插進數字/英文中間 (例如「SHAL594801」變成「S HAL594801」)。
+# 用 _ch22_pages() 先濾掉所有空白字元本身，剩下的字元間距正常，不會被
+# 佔位空白干擾。
+# 格式 B (dzfp_… 电子发票/普通发票)：共用規則同 CH10/CH16，但「發票號碼／
+# 開票日期／購方／銷方」因為印章疊圖，跟標籤不同行 (標籤在上方、值被
+# 推到印章附近)，不能用「標籤 : 值」同一行比對，改用全文找值本身。
+# ---------------------------------------------------------------------------
+
+_CH22_SUPPLIER = "美集物流运输(中国)有限公司"
+# 公司名稱在付款單位/購方欄位同一行緊接著出現，沒有分界符號，用這段文字
+# 當分界點切開 (上海/福州分公司字尾不同，不用寫死完整版本)。
+_CH22_MARKER = "美集物流运输"
+
+
+def _ch22_pages(pdf_path: str) -> List[str]:
+    """濾掉所有空白字元 (object 本身是空白字元，不是字元間距算出來的
+    word-gap)，避免帳單底線的佔位空白插進文字中間。"""
+    import pdfplumber
+    pages: List[str] = []
+    with pdfplumber.open(pdf_path) as pdf:
+        for page in limited_pages(pdf):
+            if not any(c["text"].strip() for c in page.chars):
+                pages.append("")  # 掃描頁：退回預設擷取 (含 OCR)
+                continue
+            filtered = page.filter(
+                lambda obj: not (obj.get("object_type") == "char" and obj.get("text") == " "))
+            pages.append(filtered.extract_text() or "")
+    return pages
+
+
+def detect_ch22(text: str) -> bool:
+    return _CH22_MARKER in text
+
+
+def _ch22_default_header(consignee: str = "N/A") -> Dict:
+    return {
+        "invoice_no": "N/A", "invoice_date": "N/A", "supplier": _CH22_SUPPLIER,
+        "consignee": consignee, "order_no": "N/A", "arrive_date": "N/A", "onboard_date": "N/A",
+        "bl_no": "N/A", "mbl_no": "N/A", "port_of_loading": "N/A", "port_of_discharge": "N/A",
+        "volume": "N/A", "vessel": "N/A", "container_no": "N/A", "shipper": "N/A",
+    }
+
+
+def _ch22_split_consignee_supplier(text: str) -> Tuple[Optional[str], Optional[str]]:
+    """付款單位 (格式 A) 或購方/銷方 (格式 B) 都跟供應商全名印在同一行、
+    中間沒有分界符號，用公司名稱 (美集物流运输) 當分界點切開。格式 B 的
+    標籤 (「买 名称：」「售 名称：」) 因為印章疊圖跟值不同行，直接在全文
+    找這段文字，不用錨定標籤。"""
+    idx = text.find(_CH22_MARKER)
+    if idx == -1:
+        return None, None
+    line_start = text.rfind("\n", 0, idx) + 1
+    line_end = text.find("\n", idx)
+    line = text[line_start:line_end if line_end != -1 else len(text)]
+    marker_pos = line.find(_CH22_MARKER)
+    prefix = line[:marker_pos]
+    m = re.search(r"[：:]\s*(.+)$", prefix)
+    consignee = (m.group(1) if m else prefix).strip() or None
+    supplier = line[marker_pos:].strip() or None
+    return consignee, supplier
+
+
+def _ch22_invoice_no(text: str) -> Optional[str]:
+    m = re.search(r"账单号[：:]\s*(\S+)", text)
+    if m:
+        return m.group(1)
+    # 格式 B 全電發票：發票號碼因為印章疊圖跟標籤不同行，取全文第一組
+    # 18 碼以上的數字 (在「統一發票監製章」附近，比購/銷方統一社會信用
+    # 代碼、銀行帳號都早出現)。
+    m = re.search(r"\d{18,}", text)
+    return m.group() if m else None
+
+
+def _ch22_invoice_date(text: str) -> Optional[datetime]:
+    m = re.search(r"发票日期[：:]\s*(\d{4})-(\d{1,2})-(\d{1,2})", text)
+    if not m:
+        m = re.search(r"(\d{4})年(\d{1,2})月(\d{1,2})日", text)
+    return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+
+
+# ---------- 格式 A：发票明细 (账单) ----------
+# 明細列：「訂艙編號 [關單號] 立方數 收費明細 金額 稅額 稅率 [備注]」；
+# 關單號/備注選填；第 2 列起只有「收費明細 金額 稅額 稅率」(訂艙編號/
+# 關單號/立方數只在第 1 列印出來，後面各列沿用同一組)。收費明細本身是
+# 一個不含空白的詞 (中文複合詞)，用「金額/稅額/稅率 3 個 token 前面那
+# 個 token」就是它，不用另外切字。
+_CH22A_RATE_RE = re.compile(r"^\d+(?:\.\d+)?%$")
+_CH22A_NUM_RE = re.compile(r"^[\d.]+$")
+
+
+def _ch22a_item_line(line: str) -> Optional[Dict]:
+    tokens = line.split()
+    rate_idx = None
+    for i, tok in enumerate(tokens):
+        if _CH22A_RATE_RE.match(tok):
+            rate_idx = i
+            break
+    if rate_idx is None or rate_idx < 2:
+        return None
+    amount_tok, vat_tok = tokens[rate_idx - 2], tokens[rate_idx - 1]
+    if not _CH22A_NUM_RE.match(amount_tok) or not _CH22A_NUM_RE.match(vat_tok):
+        return None
+    head = tokens[:rate_idx - 2]
+    if not head:
+        return None
+    desc = head[-1]
+    lead = head[:-1]
+    order = bl = cbm = None
+    if lead:
+        cbm = lead[-1]
+        rest = lead[:-1]
+        if len(rest) == 2:
+            order, bl = rest
+        elif len(rest) == 1:
+            order = rest[0]
+    return {
+        "description": desc, "amount": round(float(amount_tok), 2), "vat": round(float(vat_tok), 2),
+        "order_no": order, "bl_no": bl, "volume": f"{cbm} CBM" if cbm else None,
+    }
+
+
+def _parse_ch22_format_a(text: str) -> Dict:
+    consignee, supplier = _ch22_split_consignee_supplier(text)
+    header = _ch22_default_header(consignee or "N/A")
+    if supplier:
+        header["supplier"] = supplier
+    header["invoice_no"] = _ch22_invoice_no(text) or "N/A"
+    header["invoice_date"] = _ch22_invoice_date(text) or "N/A"
+    m = re.search(r"开航日期[：:]\s*(\d{4})-(\d{1,2})-(\d{1,2})", text)
+    if m:
+        header["onboard_date"] = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    m = re.search(r"船名/航次/航班/车次[：:]\s*(.+)", text)
+    if m:
+        header["vessel"] = m.group(1).strip()
+    m = re.search(r"起运港[：:]\s*(\S+)\s*目的港[：:]\s*(\S+)", text)
+    if m:
+        header["port_of_loading"], header["port_of_discharge"] = m.group(1), m.group(2)
+
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    in_items = False
+    order_no = bl_no = volume = None
+    items: List[Dict] = []
+    for line in lines:
+        stripped = line.replace(" ", "")
+        if "收费明细" in stripped:
+            in_items = True
+            continue
+        if in_items and stripped.startswith("税价合计"):
+            break
+        if not in_items:
+            continue
+        parsed = _ch22a_item_line(line)
+        if not parsed:
+            continue
+        order_no = parsed["order_no"] or order_no
+        bl_no = parsed["bl_no"] or bl_no
+        volume = parsed["volume"] or volume
+        items.append({"description": parsed["description"], "amount": parsed["amount"], "vat": parsed["vat"]})
+    for item in items:
+        item["order_no"] = order_no or "N/A"
+        item["bl_no"] = bl_no or "N/A"
+        item["volume"] = volume or "N/A"
+    return {"header": header, "items": items}
+
+
+# ---------- 格式 B：电子发票 (普通发票，免税) PDF ----------
+# 項目名稱可能跨 3 行 (中間接續)；規格型號欄 (例 FOOL211890) 緊接在名稱
+# 後面、單位前面，不接進名稱裡。稅率「免税」、稅額「***」時 VAT = N/A。
+_CH22B_ITEM_RE = re.compile(
+    r"^(?P<desc>.+?)\s+(?:[A-Z]+\d+\s+)?(?:(?P<unit>项|月|次|票|批|件|年|台|吨|艘|箱)\s+)?"
+    r"(?P<qty>[\d.]+)\s+(?P<price>[\d.]+)\s+(?P<amount>[\d.]+)\s+"
+    r"(?P<rate>免税|\d+(?:\.\d+)?%)\s+(?P<vat>\*+|[\d.]+)$")
+
+
+def _parse_ch22_format_b(text: str) -> Dict:
+    consignee, supplier = _ch22_split_consignee_supplier(text)
+    header = _ch22_default_header(consignee or "N/A")
+    if supplier:
+        header["supplier"] = supplier
+    header["invoice_no"] = _ch22_invoice_no(text) or "N/A"
+    header["invoice_date"] = _ch22_invoice_date(text) or "N/A"
+
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    items: List[Dict] = []
+    in_items = False
+    for line in lines:
+        if "项目名称" in line and "金" in line and "额" in line:
+            in_items = True
+            continue
+        if in_items and line.startswith("合"):
+            in_items = False
+            continue
+        if not in_items:
+            continue
+        m = _CH22B_ITEM_RE.match(line)
+        if m:
+            vat_raw = m.group("vat")
+            vat_val = None if vat_raw.startswith("*") else round(float(vat_raw), 2)
+            items.append({
+                "description": _ch10_norm(m.group("desc")),
+                "amount": round(float(m.group("amount")), 2), "vat": vat_val,
+            })
+        elif items:
+            items[-1]["description"] += line
+    return {"header": header, "items": items}
+
+
+def parse_ch22(text: str) -> Dict:
+    if "账单号" in text:
+        return _parse_ch22_format_a(text)
+    return _parse_ch22_format_b(text)
+
+
+def _ch22_grand_total(text: str) -> Optional[float]:
+    m = re.search(r"合计LUMPSUM[：:]\s*([\d,]+\.?\d*)", text)
+    if m:
+        return _ch25_num(m.group(1))
+    m = _CH10_PDF_GRAND_RE.search(text)
+    return _ch25_num(m.group(1)) if m else None
+
+
+register_supplier(
+    "CH22", _CH22_SUPPLIER,
+    detect_ch22, parse_ch22,
+    extract_grand_total=_ch22_grand_total,
+    page_text=_ch22_pages,
 )
