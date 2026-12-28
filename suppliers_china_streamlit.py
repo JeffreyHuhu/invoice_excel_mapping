@@ -16,7 +16,8 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
 from extract_utils_streamlit import (
-    register_supplier, extract_pages_from_pdf, _scanned_page_indexes, _ocr_page_with_psm,
+    register_supplier, extract_pages_from_pdf,
+    _scanned_page_indexes, _ocr_page_with_psm,
     _page_balances, _page_header_complete, _choose_page_variant, SUPPLIER_REGISTRY, limited_pages,
 )
 from suppliers_common_streamlit import (
@@ -7361,4 +7362,116 @@ register_supplier(
     detect_ch22, parse_ch22,
     extract_grand_total=_ch22_grand_total,
     page_text=_ch22_pages,
+)
+
+
+# ===========================================================================
+# 供應商 CH07：中外運－敦豪國際航空快件有限公司東莞分公司 (RMB)。整份 PDF
+# 是掃描檔 (無文字層)，第 1 頁彙總表、中間頁快件明細表都是附件不轉，只轉
+# 最後一頁「电子发票 (增值税专用发票)」。(2026-12-28)
+# ===========================================================================
+
+_CH07_SUPPLIER = "中外運－敦豪國際航空快件有限公司東莞分公司"
+_CH07_DEFAULT_CONSIGNEE = "东莞宝成鞋业有限公司"  # 抓不到買方名稱時的已知固定值 (見修改說明.md)
+
+
+def _ch07_sp(s: str) -> str:
+    """OCR 的中文字之間常被插入空白 (每個字各自一個 token)，字元之間插入
+    \\s* 才能穩定比對關鍵字。"""
+    return r"\s*".join(re.escape(c) for c in s)
+
+
+# OCR 的中文字之間常被插入單一空白 (每個字各自一個 token)，純字串比對
+# ("价税合计" in text) 一律抓不到；先把兩個中文字中間的空白去掉再比對
+# (數字/英文跟中文字之間的空白不受影響，日期 "2026 年" 這種還是靠 \s*)。
+_CH07_CJK_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])")
+
+
+def _ch07_despace(text: str) -> str:
+    return _CH07_CJK_SPACE_RE.sub("", text or "")
+
+
+_CH07_INVNO_RE = re.compile(_ch07_sp("发票号码") + r"\s*[:：﹕]?\s*(\d{15,25})")
+_CH07_DATE_RE = re.compile(
+    _ch07_sp("开票日期") + r"\s*[:：﹕]?\s*(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日"
+)
+# OCR 常把小數點印成「﹒」(全形句點變體)，小數點後也常被插入一個空白
+# (例如 "89978. 52")，正則要兩種都容忍。
+_CH07_AMOUNT_RE = re.compile(r"[¥￥﹩]\s*([\d,]+)[.﹒]\s*(\d{1,2})")
+
+
+def _ch07_amount_val(int_part: str, dec_part: str) -> float:
+    return float(f"{int_part.replace(',', '')}.{dec_part}")
+
+
+def detect_ch07(text: str) -> bool:
+    text = _ch07_despace(text)
+    return "敦豪" in text and ("中外运" in text or "中外運" in text)
+
+
+def _ch07_consignee(text: str) -> str:
+    """買方名稱 (CONSIGNEE)：預設 OCR (300dpi) 跟 400dpi+psm3 兩種解析度各
+    有缺陷 (後者常把開頭幾個字截掉)，取比對到的候選裡最長的那個，比較不會
+    被截斷；都抓不到才退回已知固定值。"""
+    text = _ch07_despace(text)
+    best = ""
+    for m in re.finditer(r"名称[:：﹕]?\s*([\u4e00-\u9fff]{2,}?有限公司)", text):
+        cand = re.sub(r"\s+", "", m.group(1))
+        if any(kw in cand for kw in ("敦豪", "快件", "航空")):
+            continue  # 這是賣方 (中外運敦豪) 自己的名稱，不是買方
+        if len(cand) > len(best):
+            best = cand
+    return best or _CH07_DEFAULT_CONSIGNEE
+
+
+def _ch07_amounts(text: str) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+    """回傳 (未稅金額, 稅額, 價稅合計)。「价税合计」前面的金額是未稅金額跟
+    稅額 (免稅時只有未稅金額一個)，後面第一個才是價稅合計 (小寫)。"""
+    text = _ch07_despace(text)
+    marker = text.find("价税合计")
+    before = text[:marker] if marker != -1 else text
+    after = text[marker:] if marker != -1 else ""
+    before_amounts = [_ch07_amount_val(*m) for m in _CH07_AMOUNT_RE.findall(before)]
+    after_amounts = [_ch07_amount_val(*m) for m in _CH07_AMOUNT_RE.findall(after)]
+    amount = before_amounts[0] if before_amounts else None
+    vat = before_amounts[1] if len(before_amounts) > 1 else None
+    grand_total = after_amounts[0] if after_amounts else None
+    return amount, vat, grand_total
+
+
+def parse_ch07(text: str) -> Dict:
+    header = {
+        "invoice_no": None, "invoice_date": None,
+        "supplier": _CH07_SUPPLIER, "consignee": _ch07_consignee(text),
+    }
+    m = _CH07_INVNO_RE.search(text)
+    if m:
+        header["invoice_no"] = m.group(1)
+    m = _CH07_DATE_RE.search(text)
+    if m:
+        header["invoice_date"] = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    amount, vat, _ = _ch07_amounts(text)
+    desc = "*生产生活服务*国际快件服务费" if "快件" in _ch07_despace(text) else None
+    items = [{
+        "description": desc,
+        "amount": round(amount, 2) if amount is not None else None,
+        "vat": round(vat, 2) if vat is not None else None,
+    }]
+    return {"header": header, "items": items}
+
+
+def _ch07_grand_total(text: str) -> Optional[float]:
+    _, _, grand_total = _ch07_amounts(text)
+    return grand_total
+
+
+def _ch07_invoice_page(text: str) -> bool:
+    text = _ch07_despace(text)
+    return "价税合计" in text or "发票号码" in text
+
+
+register_supplier(
+    "CH07", _CH07_SUPPLIER, detect_ch07, parse_ch07,
+    invoice_page=_ch07_invoice_page,
+    extract_grand_total=_ch07_grand_total,
 )

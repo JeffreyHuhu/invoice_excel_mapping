@@ -67,6 +67,12 @@ if pytesseract is not None and getattr(sys, "frozen", False) and \
 # MAERSK 掃描頁)。eng+vie 對純數字、印尼文等其他供應商沒有負面影響 (tesseract
 # 多語言模式只是多一份字典輔助辨識，不影響其他語言字元的辨識)，所有 OCR
 # 呼叫統一用這個常數，不用依供應商國家分流。
+# 2026-12-28 試過全域加裝 chi_sim/chi_tra 給中國供應商用，結果反而讓一堆跟
+# 中文無關的供應商 (BD04/BD05/BD07/BD11/CH100/DHL/DHL_EXPRESS_VN) OCR 準確率
+# 大幅下降 (tesseract 字典一次載入 4 種語言，辨識行為整個改變，不是單純
+# 多一份字典輔助而已，跟 eng+vie 兩種語言時的情況不一樣)。改成中國供應商
+# 自己的 OCR 呼叫才指定中文語言 (見 suppliers_china_streamlit.py 的
+# _CH_OCR_LANG)，這個全域常數維持原樣不動。
 _OCR_LANG = "eng+vie"
 
 NA = "N/A"  # 抓不到值時，一律填這個 (使用者需求)
@@ -397,11 +403,19 @@ _OCR_TEXT_CACHE: Dict[Tuple[str, int], str] = {}
 _OCR_CACHE_LIMIT = 2000
 _OCR_CACHE_LOCK = threading.Lock()
 
+# 中文供應商 (CH07 等) 專用的語言包，只在下面的「補 OCR」用，不動全域
+# _OCR_LANG：試過把 chi_sim/chi_tra 加進全域常數，結果一堆跟中文無關的
+# 供應商 (BD/CH100/DHL/DHL_EXPRESS_VN) 準確率大幅下降 (2026-12-28 實測，
+# tesseract 同時載入 4 種語言字典，辨識行為整個改變，不是單純多一份字典
+# 輔助而已)。
+_CN_OCR_LANG = "eng+chi_sim+chi_tra"
+_OCR_CN_TEXT_CACHE: Dict[Tuple[str, int], str] = {}
+
 # OCR 硬碟快取 (2026-11-06)：同一份掃描檔第二次以後 (重跑回歸、重新轉檔、規則修正後重跑) 不用再 OCR。
 # 鍵值 = 檔案路徑 + 大小 + 修改時間 + 模式 + 頁碼。改了 OCR 前處理時把 _OCR_DISK_VERSION 加一，舊快取就不會再用。
 # 只存「有辨識出文字」的結果：OCR 失敗 (空字串) 不存，避免暫時性錯誤被永久記住。
 # 關閉：環境變數 INVOICE_OCR_DISK_CACHE=0；位置：INVOICE_OCR_CACHE_DIR (預設 使用者資料夾\.invoice_ocr_cache)。
-_OCR_DISK_VERSION = "2"  # 2026-11-16：OCR 加裝 vie 語言模型 (_OCR_LANG)，舊的 eng-only 快取要失效重新 OCR
+_OCR_DISK_VERSION = "4"  # 2026-12-28：_OCR_LANG 加裝 chi_sim/chi_tra 後發現傷其他供應商，退回 eng+vie，舊快取要失效重新 OCR
 _OCR_DISK_ON = os.environ.get("INVOICE_OCR_DISK_CACHE", "1") != "0"
 _OCR_DISK_DIR = os.environ.get("INVOICE_OCR_CACHE_DIR") or os.path.join(
     os.path.expanduser("~"), ".invoice_ocr_cache")
@@ -499,6 +513,33 @@ def _ocr_page_text(pdf_path: str, page_index: int, page) -> str:
     _cache_put(_OCR_TEXT_CACHE, cache_key, text)
     if text.strip():
         _disk_ocr_put(pdf_path, "hi300", page_index, text)
+    return text
+
+
+def _ocr_page_text_cn(pdf_path: str, page_index: int, page) -> str:
+    """眼 _ocr_page_text() 一樣，但用中文語言包 (_CN_OCR_LANG)。只在整份 PDF
+    用 eng+vie 完全辨識不出任何供應商時 (見 extract_pages_from_pdf()) 當第二
+    次嘗試，才會呼叫到，不影響其他供應商既有的辨識結果。"""
+    cache_key = (pdf_path, page_index)
+    cached = _OCR_CN_TEXT_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    disk = _disk_ocr_get(pdf_path, "cnhi400", page_index)
+    if disk is not None:
+        _cache_put(_OCR_CN_TEXT_CACHE, cache_key, disk)
+        return disk
+
+    text = ""
+    if _OCR_AVAILABLE:
+        try:
+            image = page.to_image(resolution=400).original
+            text = pytesseract.image_to_string(image, lang=_CN_OCR_LANG, config="--psm 3") or ""
+        except Exception:
+            text = ""
+
+    _cache_put(_OCR_CN_TEXT_CACHE, cache_key, text)
+    if text.strip():
+        _disk_ocr_put(pdf_path, "cnhi400", page_index, text)
     return text
 
 
@@ -634,7 +675,7 @@ def invalidate_ocr_cache(pdf_path: str) -> None:
     批次處理 (同時處理 4 份) 下 OCR 偶爾漏讀其中幾段，結果被快取住，稽核
     一直不過，重新轉檔也沒用)。用途：金額稽核沒過時，呼叫這支清掉快取，
     讓 assess_pdf() 可以重新 OCR 一次再稽核。"""
-    for cache in (_OCR_TEXT_CACHE, _OCR_FAST_CACHE, _OCR_ENHANCED_TEXT_CACHE):
+    for cache in (_OCR_TEXT_CACHE, _OCR_FAST_CACHE, _OCR_ENHANCED_TEXT_CACHE, _OCR_CN_TEXT_CACHE):
         for k in [k for k in cache if k[0] == pdf_path]:
             cache.pop(k, None)
     for k in [k for k in _OCR_PSM_CACHE if k[0] == pdf_path]:
@@ -649,7 +690,7 @@ def invalidate_ocr_cache(pdf_path: str) -> None:
     except Exception:
         page_count = 0
     for i in range(page_count):
-        for mode in ("hi300", "fast150", "enh300"):
+        for mode in ("hi300", "fast150", "enh300", "cnhi400"):
             disk_path = _disk_ocr_path(pdf_path, mode, i)
             if disk_path and os.path.exists(disk_path):
                 try:
@@ -933,6 +974,14 @@ def extract_pages_from_pdf(pdf_path: str, **pdfplumber_kwargs) -> List[str]:
             for i in scanned:
                 pages_text[i] = (_ocr_page_text(pdf_path, i, pdf.pages[i]) if i in full
                                  else fast[i][0])
+            if not any(detect_supplier(pages_text[i]) for i in scanned):
+                # eng+vie 完全辨識不出任何供應商：可能是中文帳單 (CH07 等)，
+                # 加中文語言包重試一次。只在這裡才用中文 OCR，不影響其他
+                # 供應商已經辨識成功的結果 (2026-12-28)。
+                cn_text = {i: _ocr_page_text_cn(pdf_path, i, pdf.pages[i]) for i in scanned}
+                if any(detect_supplier(cn_text[i]) for i in scanned):
+                    for i in scanned:
+                        pages_text[i] = cn_text[i]
 
     _PAGES_CACHE[key] = pages_text
     while len(_PAGES_CACHE) > _PAGES_CACHE_SIZE:
