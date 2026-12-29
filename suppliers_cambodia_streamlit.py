@@ -1284,7 +1284,7 @@ def _hmh_totals_pair(rows: List[list]) -> Dict[str, Optional[float]]:
             "grand_total": _hmh_num_value(rows, "GRAND TOTAL", exclude="RIEL")}
 
 
-def _hmh_parse_export(rows: List[list]) -> Dict:
+def _hmh_parse_export(rows: List[list], sheet_name: Optional[str] = None) -> Dict:
     """格式 A：EXPORT TRUCKING (工作表「Trucking fee」)，每一列是一趟車。"""
     header = {
         "invoice_no": _hmh_text(rows, "Invoice No") or "N/A",
@@ -1293,6 +1293,10 @@ def _hmh_parse_export(rows: List[list]) -> Dict:
         "consignee": _hmh_consignee(rows) or "N/A",
         "order_no": "N/A", "arrive_date": "N/A",
         "bl_no": "N/A", "mbl_no": "N/A", "port_of_loading": "N/A", "shipper": "N/A",
+        # 標記這筆費用來自哪張工作表，給 audit_invoice_totals() 的「同一個
+        # invoice_no 剛好出現在兩張不同工作表」時各自獨立稽核用 (見
+        # _hmh_totals() 的 "sheet" 鍵說明)。
+        "_vt_sheet": sheet_name,
     }
     head_i, cols = _hmh_fee_header(rows)
     items: List[Dict] = []
@@ -1336,6 +1340,13 @@ def _hmh_shipment_header(rows: List[list], invoice_no: Optional[str],
         "volume": volume,
         "vessel": _hmh_text(rows, "Vessel Name") or "N/A",
         "container_no": _hmh_container_list(container_raw),
+        # 標記這筆費用來自哪張工作表：原帳單偶爾把同一個「No.HMHPC…」編號
+        # 重複印在兩張不同工作表上 (帳單自己的編號錯誤，不是擷取錯誤，照抄
+        # 原文不改 parse)，只靠 invoice_no 分組稽核會把兩張各自獨立、各自
+        # 合計的發票誤併成一張。給 audit_invoice_totals() 的 "sheet" 鍵
+        # (見 _hmh_totals()) 各自獨立稽核用，跟 suppliers_china_streamlit.py/
+        # suppliers_vietnam_streamlit.py 既有的 "_vt_sheet" 慣例一致。
+        "_vt_sheet": sheet_name,
     }
 
 
@@ -1395,12 +1406,13 @@ def _hmh_invoice_blocks(book) -> List[Dict]:
         if "REIMBURSEMENT" in text_upper:
             result = _hmh_parse_reimbursement(rows, book.path, name)
         elif "DELIVERY TO" in text_upper:
-            result = _hmh_parse_export(rows)
+            result = _hmh_parse_export(rows, name)
         elif "CONTAINER NO" in text_upper:
             result = _hmh_parse_import_tax(rows, book.path, name)
         else:
             continue
         if result["items"]:
+            result["sheet"] = name
             parsed.append(result)
     return parsed
 
@@ -1410,11 +1422,16 @@ def parse_hmh_sheets(book) -> List[Dict]:
 
 
 def _hmh_totals(book) -> List[Dict]:
+    """每個工作表各自回傳一筆合計，帶 "sheet" 鍵：原帳單偶爾把同一個
+    invoice_no 重複印在兩張不同工作表上時，audit_invoice_totals() 會依
+    "sheet" 鍵 + 費用列的 "_vt_sheet" 標記，分別比對每張工作表自己的合計，
+    不會把兩張各自獨立的發票誤併成一張勾稽 (見 _hmh_shipment_header()/
+    _hmh_parse_export() 的 "_vt_sheet" 說明)。"""
     entries = []
     for p in _hmh_invoice_blocks(book):
         t = p["totals"]
         entries.append({
-            "invoice_no": p["header"].get("invoice_no"),
+            "invoice_no": p["header"].get("invoice_no"), "sheet": p["sheet"],
             "total": t.get("total"), "grand_total": t.get("grand_total"),
             "final_total": None,
         })

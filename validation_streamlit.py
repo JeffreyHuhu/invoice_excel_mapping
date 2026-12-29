@@ -520,6 +520,16 @@ def _check_audit(audit: Optional[Dict], supplier_key: Optional[str]) -> List[Dic
         return [_issue(INFO, "total", "NO_TOTAL_AUDIT", message)]
 
     issues = []
+    if audit.get("dup_invoice_sheets"):
+        # 原帳單自己把同一個發票號碼重複印在好幾張不同工作表 (見
+        # extract_utils_streamlit.audit_invoice_totals() 的 "dup_invoice_sheets"
+        # 說明)：每張工作表各自的合計都已經各自勾稽過，不是擷取錯誤，標 INFO
+        # 提醒日後對帳時知道這不是程式抓錯，不扣信心分
+        issues.append(dict(_issue(
+            INFO, "total", "DUPLICATE_INVOICE_NO",
+            f"帳單本身把同一個發票號碼重複印在另一張工作表（工作表："
+            f"{'、'.join(audit['dup_invoice_sheets'])}），不是擷取錯誤"),
+            no_penalty=True))
     checks = (
         ("match", "diff", "TOTAL_NET_MISMATCH", "費用加總 (未稅) 與帳單未稅總額不一致"),
         ("vat_match", "vat_diff", "TOTAL_VAT_MISMATCH", "VAT 加總與帳單 VAT 合計不一致"),
@@ -582,8 +592,24 @@ def validate_extraction(
     分組各自驗證。extra_issues 會附加到每張發票上 (例如「本次為 LLM 擷取」)。
     formula_unreadable：呼叫端的 excel_formula_issues() 讀不到公式 (.xls 舊
     格式或讀取例外)，見 _explain_by_formula_issue()。
-    """
-    groups = _group_rows_by_invoice(rows, supplier_key) if rows else {"": [{}]}
+
+    rows 是空列表時分兩種情況：supplier_key 是 None (完全辨識不出供應商)
+    才補一筆全空的假發票讓必填欄位檢查跑出 ERROR；supplier_key 有值但
+    rows 是空的，只有 Excel 帳單供應商 (register_supplier(sheet_parse=…)，
+    例如 KH02-HMH_USD) 的 sheet_parse() 真的判斷整份帳單沒有費用可轉時
+    才會發生 (例如整份都是 OFFICIAL RECEIPT 付款收據，金額已算在其他
+    發票裡，使用者規定不轉任何費用列；見 parse_invoice_pdf() 的對應說明)
+    ——一般 PDF 供應商的 parse()/multi_page 擷取完全辨識不到任何東西時，
+    一律還是會補一筆全 N/A 的列，不可能是空列表。這種情況不跑必填欄位/
+    費用明細檢查 (不然會把『正確答案是沒有費用』誤判成必填欄位缺漏的
+    ERROR，硬是打成「低」，2026-12-29 使用者回報 KH02 全是 OFFICIAL
+    RECEIPT 的檔案被誤判成低信心)，改標一筆 INFO 說明，方便日後抽查時
+    一眼看出『這份本來就沒有費用可擷取』，不是擷取錯誤。"""
+    is_no_items_known = bool(supplier_key) and not rows
+    if not rows:
+        groups = {"": [{}]}
+    else:
+        groups = _group_rows_by_invoice(rows, supplier_key)
     audit_by_invoice = {}
     for ar in audit_results or []:
         # 優先用 audit_invoice_totals() 回傳的 "_group_key" (已經是重開號後的
@@ -634,14 +660,15 @@ def validate_extraction(
         # 也不是一張發票，一樣要跳過表頭必填欄位檢查
         is_rollup = all(r.get("description") == DUPLICATE_ROLLUP_DESC for r in group_rows)
         issues = list(base_issues)
-        if not (is_vat_summary or is_rollup):
+        if not (is_vat_summary or is_rollup or is_no_items_known):
             # 整張對帳表的稅額彙總列本身不是一張發票 (見下)，不該因為
             # INVOICE NO/INVOICE DATE 這類必填欄位本來就是 N/A (已確認答案，
             # 見 suppliers_vietnam_streamlit.py 的 vat_no_date) 被判 ERROR 打成
             # 「低」(2026-11-23 使用者樣本 "PFP 20260223-20260228"/"POU HUNG
             # 09-26…" Miscellaneous Fee：孤兒 VAT 列把整份帳單拖累成低信心)
             issues.extend(_check_header(group_rows[0], supplier_key))
-        issues.extend(_check_items(group_rows))
+        if not is_no_items_known:
+            issues.extend(_check_items(group_rows))
         audit_issues = _check_audit(audit_by_invoice.get(inv_key), supplier_key)
         if is_vat_summary:
             # 整張對帳表 (整週/整批) 的稅額彙總列 (越南 Excel 帳單常見，見
@@ -656,6 +683,13 @@ def validate_extraction(
             # 重複的)，不算 NO_TOTAL_AUDIT，不該拖累整份帳單的信心等級
             audit_issues = [dict(_issue(INFO, "total", "DUPLICATE_ROLLUP",
                                         "這是週結檔案的年度彙總重複報表，沒有自己的總額可以勾稽"),
+                                 no_penalty=True)]
+        elif is_no_items_known:
+            # Excel 帳單供應商判斷整份帳單沒有費用可轉 (例如全部是 OFFICIAL
+            # RECEIPT 付款收據，金額已算在其他發票裡)：這是正確答案，不是
+            # 擷取錯誤，標 INFO 方便日後抽查辨認，不扣信心分
+            audit_issues = [dict(_issue(INFO, "extraction", "NO_ITEMS_BY_DESIGN",
+                                        "整份帳單沒有可擷取的費用列 (例如全部是已知不轉類型，如 OFFICIAL RECEIPT 付款收據)，不是擷取錯誤"),
                                  no_penalty=True)]
         if supplier_key in EXTRA_CHARGE_ID_SUPPLIERS:
             issues.extend(_check_extra_charges(group_rows, audit_passed=(

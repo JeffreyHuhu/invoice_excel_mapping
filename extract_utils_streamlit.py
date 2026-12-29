@@ -3623,6 +3623,16 @@ def audit_invoice_totals(
             if whole is None and own is None and not sheets:
                 continue
             result = dict(whole or own or sheets[0])
+            if len(sheets) > 1:
+                # 原帳單自己把同一個發票號碼重複印在好幾張不同工作表 (例如
+                # KH02-HMH_USD 2026-12-29 樣本：兩張內容、合計都不同的
+                # REIMBURSEMENT 工作表，都印著同一個「No.HMHPC…」編號)。
+                # 每張工作表各自的合計已經各自驗證過 (上面的 sheet_checks)，
+                # 不是擷取錯誤，只是給 validate_extraction() 標 INFO 提醒用，
+                # 不影響稽核結果。
+                dup_sheets = sorted({s.get("blame_sheet") for s in sheets if s.get("blame_sheet")})
+                if dup_sheets:
+                    result["dup_invoice_sheets"] = dup_sheets
             if whole is not None and own is not None:
                 result.update({k: own[k] for k in ("vat_sum", "grand_total", "grand_diff",
                                                      "grand_match")})
