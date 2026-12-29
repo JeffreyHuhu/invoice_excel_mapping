@@ -1322,11 +1322,20 @@ _BD07_CF_RE = re.compile(r"C\s*&\s*F\s*Commission.*?:\s*([\d,]+\.\d{2})", re.IGN
 # 勾稽 (變成 NO_TOTAL_AUDIT)。
 _BD07_TOTAL_RE = re.compile(
     r"Total\s*[(\[{]\s*Tk[.,]?\s*[)\]}]\s*:?\s*([\d,]+\.\d{2})", re.IGNORECASE)
+# 少數單頁小額帳單 (例如只有 1 筆雜項費用)，pdfplumber 的文字擷取順序把
+# 數字排到「Total (Tk.) :」標籤的前一行，不是後面 (原文視覺上數字跟標籤
+# 是左右兩欄，擷取順序卻顛倒)：「...45000.00\nTotal (Tk.) :\nAdvance
+# Amount...」。上面的 _BD07_TOTAL_RE 抓不到時，改找「數字 + 換行 +
+# Total (Tk.) :」這個反過來的順序，且 Total(Tk.)那一行後面沒有緊接數字
+# (避免跟 Advance/Balance Amount 這種同樣用 "(Tk.)" 格式的行搞混)。
+_BD07_TOTAL_SWAPPED_RE = re.compile(
+    r"([\d,]+\.\d{2})\s*\n\s*Total\s*[(\[{]\s*Tk[.,]?\s*[)\]}]\s*:?\s*(?=\n|$)",
+    re.IGNORECASE)
 
 
 def _bd07_extract_total(text: str) -> Optional[float]:
     main_text = text.split("\n[[ITEMS]]\n", 1)[0]
-    m = _BD07_TOTAL_RE.search(main_text)
+    m = _BD07_TOTAL_RE.search(main_text) or _BD07_TOTAL_SWAPPED_RE.search(main_text)
     return _bd07_parse_amount(m.group(1)) if m else None
 
 
