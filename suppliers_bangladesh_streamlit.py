@@ -1211,7 +1211,10 @@ def _bd07_items_from_words(page, header_top: float, footer_top: float) -> List[T
     """文字型頁面：用文字座標分欄取 Description，不靠關鍵字判斷 Remarks
     (每張帳單的 Remarks 內容不同，關鍵字清單列不完)。Particulars 欄
     x0<300，Remarks 欄 x0>=300 (表頭 "Remarks" 標籤 x0=356，但資料本身可能
-    提前到 x0=313 左右，用 300 當分界兩欄都留足夠餘裕)；序號欄 x0<80。
+    提前到 x0=313 左右，用 300 當分界兩欄都留足夠餘裕)；序號欄 x0<95 (兩位數
+    序號例如 "10" 比個位數序號起始位置稍微偏右，x0 實測 82.9，門檻留夠餘裕；
+    表頭文字 "Serial"/"Particulars" 本身 x0 也落在這個範圍內，但第一個字不是
+    純數字會被 re.fullmatch 擋掉，不會誤判成新品項)。
     續行只有 Remarks 欄文字 (沒有序號、也沒有 Particulars 欄文字) 時整列
     略過，不要併進前一列的 Description。"""
     words = [w for w in page.extract_words() if header_top - 1 <= w["top"] < footer_top - 1]
@@ -1231,7 +1234,7 @@ def _bd07_items_from_words(page, header_top: float, footer_top: float) -> List[T
 
     for top in sorted(rows):
         row_words = sorted(rows[top], key=lambda w: w["x0"])
-        is_new = bool(row_words) and row_words[0]["x0"] < 80 and re.fullmatch(r"\d{1,2}", row_words[0]["text"])
+        is_new = bool(row_words) and row_words[0]["x0"] < 95 and re.fullmatch(r"\d{1,2}", row_words[0]["text"])
         body = row_words[1:] if is_new else row_words
         particulars = [w["text"] for w in body if w["x0"] < 300]
         amt_tok = next((w["text"] for w in reversed(body) if w["x0"] >= 500), None)
