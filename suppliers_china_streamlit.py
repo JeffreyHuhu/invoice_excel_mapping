@@ -3365,6 +3365,12 @@ def detect_ch05_usd(text: str) -> bool:
     # CH05_HKD 是另一種帳單版型 (INVOICE NO:/INV DATE: 標籤)，用這個標籤排除
     if "INV DATE:" in text:
         return False
+    # 緬甸 MM11-WAGON (suppliers_myanmar_streamlit.py) 也是同一家貨代
+    # (TRANS WAGON INT'L (HK) CO.,LTD) 開的帳單，匯款帳戶欄剛好也印著
+    # "TRANS WAGON INT'L (HK)CO.,LTD" 這個縮寫，會被下面的 nospace 比對誤判；
+    # 用緬甸帳單獨有的收貨方字樣排除，讓 MM11 接手 (2026-12-29)
+    if "MYANMAR POU CHEN" in text.upper():
+        return False
     nospace = re.sub(r"\s+", "", text.upper()).replace("\u2019", "'")
     return "TRANSWAGONINT'L(HK)" in nospace
 

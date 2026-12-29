@@ -153,6 +153,10 @@ SUPPLIER_NUMBERS = {
     # 工作表序號 10：Hutchison Logistics Myanmar Company Ltd. 的
     # INVOICE/DEBIT NOTE 掃描檔 (2026-12-24 建立)
     "MM10": ("MM10", "100023993", "Hutchison Logistics Myanmar Company Ltd."),
+    # 工作表序號 11 (資料夾名稱「WAGON」)：TRANS WAGON INTENATIONAL(HK)
+    # CO.,LTD 的 "FREIGHT INVOICE" Excel 帳單 (2026-12-29 建立)。廠商代號
+    # 待補 (目前沒有可靠來源，不要編造)。
+    "MM11": ("MM11", "", "TRANS WAGON INTENATIONAL(HK) CO.,LTD"),
     # 孟加拉 (代號依 1224 資料夾名稱「BDxx-廠商代號-公司名」，使用者 2026-12-26 指定)
     "BD01_RAZIA": ("BD01", "100021062", "Razia Trade International (Pvt) Ltd."),
     "BD04_LEOPARD_USD": ("BD04", "100029682", "Leopard Shipping & Logistics Limited"),

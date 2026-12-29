@@ -10,19 +10,21 @@ suppliers_indonesia_streamlit.py / suppliers_vietnam_streamlit.py。
 不是依建立順序編號，所以號碼不連續：MM02 曜捷運通(序號2)、MM03 Maersk
 (序號3)、MM06 Kuehne+Nagel(序號6)、MM08 DSV(序號8)、MM09 長榮物流
 (序號9，EVERGREEN LOGISTICS CORP.，2026-12-24 建立)、MM10 Hutchison
-(序號10，2026-12-24 建立)。日後新增華泓國際運輸(序號11) 時，比照用該
-序號當編號。
+(序號10，2026-12-24 建立)、MM11 TRANS WAGON INTENATIONAL(HK) CO.,LTD
+(序號11，英文資料夾名稱「WAGON」，2026-12-29 建立；序號11 實際是 TRANS
+WAGON，不是本檔案先前註解猜測的「華泓國際運輸」，已更正)。
 
 跟其他國家共用 suppliers_common_streamlit.py 的工具函式。
 """
 
+import datetime
 import re
 from typing import Dict, List, Optional
 
 from extract_utils_streamlit import register_supplier
 from suppliers_common_streamlit import (
     _format_date_en, _format_date_en_from_month_name, _dsv_parse_date,
-    _vn_text, _vn_num,
+    _vn_text, _vn_num, _vn_amount, _vn_cell,
 )
 
 
@@ -1524,4 +1526,254 @@ def sheet_totals_mm09(book) -> List[Dict]:
 register_supplier(
     "MM09", _MM09_SUPPLIER, detect_mm09, None,
     sheet_parse=sheet_parse_mm09, sheet_totals=sheet_totals_mm09,
+)
+
+
+# ===========================================================================
+# 供應商 MM11：TRANS WAGON INTENATIONAL(HK) CO.,LTD 的 "FREIGHT INVOICE"，
+# 台灣/越南出口、目的港緬甸 YANGON，USD 計價，Excel 帳單 (.xlsx，1 份檔案
+# 1 張工作表、1 張發票，2026-12-29 建立)
+# ===========================================================================
+#
+# 版面：A 欄是標籤 (有的加冒號)、B 欄是值 (POL/ETD、POD/ETA、SHIPPER、
+# HOUSE B/L NO.、MASTER B/L、VESSEL/VOY、NO. OF PKGS、KGS / LBS (G)、CBM、
+# CNTR. COUNT、CNTR. NO.)；INVOICE DATE／INVOICE NO 另外在 E 欄標籤、F 欄
+# 值。費用列：A=品名、D=RATE、E=QTY、F=AMOUNT；「DESCRIPTION OF CHARGES
+# UNIT」是費用表表頭，「TOTAL AMOUNT」(E 欄)＋金額 (F 欄) 是合計列，兩者
+# 之間夾雜表頭資訊列 (HOUSE B/L NO. 等)，不是真正的費用 (「HOUSE B/L NO.」
+# 那一列 F 欄可能是 0，用標籤攔截掉，不會被誤判成費用)。各標籤的冒號/空白
+# 寫法每份帳單不盡相同 (例「MASTER B/L:」vs「MASTER B/L NO:」、「VESSEL/VOY」
+# vs「VESSEL/VOY:」)，一律用「去掉行尾冒號後的前綴」比對，不要求完全相等。
+#
+# 這家貨代 (TRANS WAGON INT'L (HK) CO.,LTD) 的帳單匯款帳戶欄固定印
+# "A/C NAME : TRANS WAGON INT'L (HK)CO.,LTD" (縮寫 INT'L)，剛好跟中國
+# CH05_USD 的偵測字樣幾乎相同——40 份緬甸帳單原本全部被 detect_ch05_usd()
+# 誤判成 CH05 (它只看 nospace 版的 "TRANSWAGONINT'L(HK)"，不管這幾個字出現
+# 在帳單的哪個欄位)，CH05 的規則抓不到任何標籤 (完全是另一套版面)，所以
+# 全部變成「低」。已經在 suppliers_china_streamlit.py 的 detect_ch05_usd()
+# 加上 "MYANMAR POU CHEN" 排除，讓這裡能接手；不要再改 CH05_USD 的擷取
+# 規則，也不要只靠調整 import 順序解決 (兩國關鍵字本來就可能撞到，用排除
+# 字樣處理，跟 MM02/MM03 排除 OPL_USD／Maersk 印尼版的既有寫法一致)。
+#
+# SUPPLIER：固定照帳單右下角的全名寫法 "TRANS WAGON INTENATIONAL(HK)
+# CO.,LTD" (注意是 "INTENATIONAL"，跟匯款帳戶欄的縮寫 "INT'L" 是同一家公司
+# 兩種不同拼法，照抬頭全名這份，不要「修正」成縮寫)。
+#
+# VAT：帳單完全沒有稅金欄 (vat 全部留 None，不傳 extract_grand_total，見
+# CLAUDE.md VAT 分類第 3 種)。查核只做「費用加總 = TOTAL AMOUNT」
+# (sheet_totals)。Order No. 沒有對應概念 (CUST. REF. NO. 欄位所有樣本都是
+# 空白)，固定 "N/A"。
+#
+# Volume：依序接「NO. OF PKGS／KGS / LBS (G)／CBM (若有獨立一列)／
+# CNTR. COUNT (若有，固定帶 "CNTR. COUNT " 前綴，照抄原始值——有的是真的
+# 櫃型/櫃數、有的其實是 CFS 併櫃的 CBM 數字，使用者修改說明指定兩種都照抄，
+# 不要自己判斷哪個才是『真正』的材積)」，缺的部分不列，用 " / " 串起來
+# (使用者修改說明指定的專屬寫法，不是全供應商共用的 _fmt_volume())。
+# KGS / LBS (G) 欄位值通常已經是「數字+單位」的文字 (例"24552 KGS")，但
+# CFS 併櫃版面這欄有時是純數字儲存格 (例 721.45，沒有文字單位)，這種情況
+# 才補上 " KGS" (見 _mm11_kgs_text())；CNTR. COUNT 欄純數字時 (例 2.03)
+# 不需要另外補單位，照抄數字本身即可。
+#
+# B/L NO./MBL NO./Container no.：分別對應 HOUSE B/L NO./MASTER B/L/
+# CNTR. NO.，沒有對應列時固定 "N/A" (使用者修改說明明確指定)。CNTR. NO.
+# 下一列 A 欄空白、B 欄有值時是接續的櫃號，要接上 (多行用單一空白接起來)。
+#
+# Description：品名 +「（RATE × QTY）」(全形括號、× 前後各一個半形空白，
+# 使用者修改說明指定的寫法；RATE/QTY 照儲存格原始數字，去掉多餘的小數
+# 尾數 0)。
+
+_MM11_SUPPLIER = "TRANS WAGON INTENATIONAL(HK) CO.,LTD"
+
+
+def detect_mm11(text: str) -> bool:
+    upper = text.upper()
+    if "FREIGHT INVOICE" not in upper or "TRANS WAGON" not in upper:
+        return False
+    if "DESCRIPTION OF CHARGES UNIT" not in upper:
+        return False
+    return "MYANMAR POU CHEN" in upper or "YANGON(MYANMAR)" in upper
+
+
+def _mm11_norm_label(value) -> str:
+    """去掉行尾冒號/空白後的大寫標籤，給「前綴比對」用 (各份帳單冒號/空白
+    寫法不盡相同，見上方供應商說明)。"""
+    text = _vn_text(value).upper()
+    return re.sub(r"\s*:\s*$", "", text).strip()
+
+
+def _mm11_date(value) -> Optional[str]:
+    """INVOICE DATE 可能是 Excel 日期、也可能是文字 'mm-dd-yyyy'。"""
+    if value is None:
+        return None
+    if isinstance(value, (datetime.datetime, datetime.date)):
+        return _format_date_en(value.day, value.month, value.year)
+    m = re.fullmatch(r"\s*(\d{1,2})-(\d{1,2})-(\d{4})\s*", _vn_text(value))
+    return _format_date_en(m.group(2), m.group(1), m.group(3)) if m else None
+
+
+_MM11_PORT_DATE_RE = re.compile(r"^(?P<port>.+?)\s*/\s*(?P<date>\d{1,2}-\d{1,2}-\d{4})\s*$")
+
+
+def _mm11_port_date(value):
+    """「POL / ETD」「POD / ETA」欄位值 '港口 / mm-dd-yyyy' -> (港口, 日期字串)。"""
+    m = _MM11_PORT_DATE_RE.match(_vn_text(value))
+    if not m:
+        return None, None
+    return m.group("port").strip(), _mm11_date(m.group("date"))
+
+
+def _mm11_kgs_text(raw) -> Optional[str]:
+    """KGS / LBS (G) 欄位：純數字儲存格 (CFS 併櫃版面，沒有文字單位) 補上
+    " KGS"；已經是文字 (已含單位) 就照抄，不要重複加。"""
+    text = _vn_text(raw)
+    if not text:
+        return None
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return f"{text} KGS"
+    return text
+
+
+def _mm11_num_text(value) -> str:
+    """費用列 RATE/QTY 數字 -> 去掉多餘小數尾數 0 的文字 ('1.0' -> '1')。"""
+    num = _vn_num(value)
+    return f"{num:g}" if num is not None else _vn_text(value)
+
+
+def _mm11_doc(rows: List[list]):
+    """逐列掃描一張 MM11 帳單，回傳 ({"header":{}, "items":[...]}, 發票號碼,
+    TOTAL AMOUNT)。標籤/費用列的判斷邏輯見上方供應商說明。"""
+    consignee = None
+    expect_consignee = False
+    pol = pod = shipper = vessel = None
+    onboard_date = arrive_date = None
+    bl_no = mbl_no = "N/A"
+    pkgs = kgs = cbm = cntr_count = None
+    container_parts: List[str] = []
+    awaiting_cntr_no = False
+    invoice_no = invoice_date = None
+    in_items = False
+    items: List[Dict] = []
+    total = None
+
+    for row in rows:
+        a_raw = _vn_cell(row, 0)
+        b_raw = _vn_cell(row, 1)
+        d_raw = _vn_cell(row, 3)
+        e_raw = _vn_cell(row, 4)
+        f_raw = _vn_cell(row, 5)
+        a_text = _vn_text(a_raw)
+        b_text = _vn_text(b_raw)
+
+        if awaiting_cntr_no:
+            if not a_text and b_text:
+                container_parts.append(b_text)
+                continue
+            awaiting_cntr_no = False
+
+        if expect_consignee:
+            expect_consignee = False
+            if a_text:
+                consignee = a_text
+                continue
+
+        a_label = _mm11_norm_label(a_raw)
+        e_label = _mm11_norm_label(e_raw)
+
+        if a_label == "SHIP TO":
+            expect_consignee = True
+            continue
+        if a_label.startswith("POL / ETD"):
+            pol, onboard_date = _mm11_port_date(b_raw)
+            continue
+        if a_label.startswith("POD / ETA"):
+            pod, arrive_date = _mm11_port_date(b_raw)
+            continue
+        if a_label.startswith("SHIPPER"):
+            shipper = b_text or None
+            continue
+        if a_label.startswith("HOUSE B/L NO"):
+            bl_no = b_text or "N/A"
+            continue
+        if a_label.startswith("MASTER B/L"):
+            mbl_no = b_text or "N/A"
+            continue
+        if a_label.startswith("VESSEL/VOY"):
+            vessel = b_text or None
+            continue
+        if a_label.startswith("NO. OF PKGS"):
+            pkgs = b_text or None
+            continue
+        if a_label.startswith("KGS / LBS") or a_label.startswith("KGS/LBS"):
+            kgs = _mm11_kgs_text(b_raw)
+            continue
+        if a_label == "CBM":
+            cbm = b_text or None
+            continue
+        if a_label.startswith("CNTR. COUNT") or a_label.startswith("CNTR COUNT"):
+            cntr_count = b_text or None
+            continue
+        if a_label.startswith("CNTR. NO") or a_label.startswith("CNTR NO"):
+            if b_text:
+                container_parts = [b_text]
+                awaiting_cntr_no = True
+            continue
+        if a_label == "DESCRIPTION OF CHARGES UNIT":
+            in_items = True
+            continue
+        if e_label == "INVOICE DATE":
+            invoice_date = _mm11_date(f_raw)
+            continue
+        if e_label == "INVOICE NO":
+            invoice_no = _vn_text(f_raw) or None
+            continue
+        if e_label == "TOTAL AMOUNT":
+            total = _vn_num(f_raw)
+            in_items = False
+            continue
+        if in_items and a_text and _vn_num(f_raw) is not None:
+            desc = f"{a_text}（{_mm11_num_text(d_raw)} × {_mm11_num_text(e_raw)}）"
+            items.append({"description": desc, "amount": _vn_amount(f_raw), "vat": None})
+
+    volume_parts = [p for p in (pkgs, kgs, cbm) if p]
+    if cntr_count:
+        volume_parts.append(f"CNTR. COUNT {cntr_count}")
+    volume = " / ".join(volume_parts) if volume_parts else None
+    container_no = " ".join(container_parts) if container_parts else "N/A"
+
+    header = {
+        "invoice_no": invoice_no,
+        "invoice_date": invoice_date,
+        "supplier": _MM11_SUPPLIER,
+        "consignee": consignee,
+        "order_no": "N/A",
+        "arrive_date": arrive_date,
+        "onboard_date": onboard_date,
+        "bl_no": bl_no,
+        "mbl_no": mbl_no,
+        "port_of_loading": pol,
+        "port_of_discharge": pod,
+        "volume": volume,
+        "vessel": vessel,
+        "container_no": container_no,
+        "shipper": shipper,
+    }
+    items = items or [{}]
+    return {"header": {}, "items": [{**header, **it} for it in items]}, invoice_no, total
+
+
+def sheet_parse_mm11(book) -> List[Dict]:
+    return [_mm11_doc(rows)[0] for _, rows in book.sheets]
+
+
+def sheet_totals_mm11(book) -> List[Dict]:
+    totals = []
+    for _, rows in book.sheets:
+        _, invoice_no, total = _mm11_doc(rows)
+        totals.append({"invoice_no": invoice_no, "total": total})
+    return totals
+
+
+register_supplier(
+    "MM11", _MM11_SUPPLIER, detect_mm11, None,
+    sheet_parse=sheet_parse_mm11, sheet_totals=sheet_totals_mm11,
 )
