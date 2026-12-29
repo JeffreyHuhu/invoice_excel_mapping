@@ -814,10 +814,18 @@ register_supplier(
 def detect_dsv_vn(text: str) -> bool:
     """排除緬甸 DSV (MM08)：緬甸帳單目的港常常剛好是越南 (例如 "Ho Chi Minh
     City, Viet Nam")，"VIET NAM" 字樣會誤觸這裡的越南判斷；緬甸帳單footer
-    固定有 "(MM1)"，越南帳單不會有，用這個排除 (抽樣 2026-12-25 發現)。"""
+    固定有 "(MM1)"，越南帳單不會有，用這個排除 (抽樣 2026-12-25 發現)。
+    緬甸 MM10 Hutchison 帳單 (suppliers_myanmar_streamlit.py) 常夾帶多頁
+    附件，其中可能有真正的 DSV 文件印著 "DSV AIR & SEA"，把整份 Hutchison
+    帳單誤判成這裡 (使用者 2026-12-29 抽查發現)。用信頭 "HUTCHISONPORTS"
+    (無空格，向量版 logo 文字，讀取穩定不會拼錯) 排除，不影響 MM08 本身的
+    排除判斷；要同時比對到 "LOGISTICS"，Hutchison Ports 集團其他子公司的
+    單據也印同一個 HUTCHISONPORTS logo 但不印 LOGISTICS，不應該被這裡排除。
+    """
     upper = text.upper()
-    return "DSV AIR & SEA" in upper and not _is_dhl_vnpt(text) and "(MM1)" not in upper and (
-        "VND" in upper or "VIỆT NAM" in upper or "VIET NAM" in upper)
+    return ("DSV AIR & SEA" in upper and not _is_dhl_vnpt(text) and "(MM1)" not in upper
+            and not ("HUTCHISONPORTS" in upper and "LOGISTICS" in upper)
+            and ("VND" in upper or "VIỆT NAM" in upper or "VIET NAM" in upper))
 
 
 # 對帳表的一票：SWB FCR SO# [PO#] D-Mon 數字…

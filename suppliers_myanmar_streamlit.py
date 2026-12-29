@@ -1040,9 +1040,23 @@ def detect_mm10(text: str) -> bool:
     """不能只認 "INVOICE/DEBIT NOTE"：PDF 內嵌的 OCR 文字層 (還沒被
     _mm10_page_text() 重新 OCR 以前) 常把它讀成 "TNVOTCE/DEBrr NOTE" 這種
     慘不忍睹的亂碼，但公司全名 "Hutchison Logistics Myanmar Company" 這幾個
-    字本身在內嵌文字層反而讀得很穩定 (4 份樣本實測皆同)，用它當辨識依據。"""
+    字本身在內嵌文字層反而讀得很穩定 (4 份樣本實測皆同)，用它當辨識依據。
+    這個公司全名本身在部分掃描檔仍會被OCR拼錯 (例如 "Hutchlson
+    Logistlcs"、"Hutchkon"、"l-lutchison"等各種拼字錯誤)，造成比對失敗、
+    退而被 DHL/CH24/DSV_VN/KUEHNE_NAGEL 等關鍵字較寬鬆的供應商誤判命中
+    (使用者 2026-12-29 抽查 MM10-辨識等級(低) 發現)。改用信頭上「HUTCHISON
+    PORTS / HUTCHISON LOGISTICS」兩行 logo 字樣當備援判斷依據：這是向量版
+    文字而非掃描 OCR，抽樣樣本中讀取穩定度 100%，不會被拼錯 (公司全名本身
+    "Hutchison Logistics Myanmar Company" 才會拼錯，logo 這兩行不會)。要同
+    時比對到 "HUTCHISONPORTS" 和 "LOGISTICS" 兩者，不能只看 HUTCHISONPORTS
+    ——Hutchison Ports 集團旗下其他子公司 (例如貨櫃場 Myanmar International
+    Terminals Thilawa Limited) 的單據信頭也印同一個 HUTCHISONPORTS logo，
+    但不會印 "LOGISTICS"，只看 HUTCHISONPORTS 會把那些非 Hutchison
+    Logistics 帳單的附件也誤判進來 (2026-12-29 sample4.pdf 第 7 頁 MITT
+    Terminal Charges Collection Form 實測)。"""
     upper = text.upper()
-    return "HUTCHISON LOGISTICS MYANMAR COMPANY" in upper
+    return ("HUTCHISON LOGISTICS MYANMAR COMPANY" in upper
+            or ("HUTCHISONPORTS" in upper and "LOGISTICS" in upper))
 
 
 def _mm10_rescue_totals_text(page) -> str:
@@ -1248,6 +1262,25 @@ _MM10_LABELS = [
 ]
 _MM10_NON_ITEM_RE = re.compile(r"^(Total|Grand\s+Total|Sub\s*Total|Amount\s+Due)\b", re.I)
 
+# 哪些標準費用名稱固定屬於 SI (Hutchison 自己收的服務費，Qty=1/單價=金額，
+# 要加 5% 稅)：Logistics Service Fees、Document Handling Fees、Customs
+# Brokerage Fees (Sea/Air)、FCL Trucking 系列。其餘 (MACCS Fees、Documents
+# Copying Charges 等代墊款) 固定屬於 DN。判斷依據是「費用名稱本身」，不是
+# OCR 讀到幾個金額：掃描檔常常漏讀 SI 列裡重複的單價那一欄 (只剩 1 個金額)，
+# 用「金額數量/是否相等」當唯一依據會把這些 SI 費用誤判成 DN (使用者
+# 2026-12-29 抽查 MM10-辨識等級(低) 387 份，約 70+ 份有這個問題：SI 費用被
+# 歸進 DN，兩邊的金額勾稽都對不上，但兩邊加總剛好等於正確的 SI+DN 合計)。
+_MM10_SI_CANONICAL_DESCS = frozenset({
+    "Logistics Service Fees-Imp",
+    "Logistics Service Fees-Exp",
+    "Document Handling Fees - Imp",
+    "Document Handling Fees - Exp",
+    "Customs Brokerage Fees (Air) Imp",
+    "FCL Trucking Port - Exp",
+    "FCL Driver Allowance - Exp",
+    "FCL Trucking Logistics Service (Port)",
+})
+
 
 def _mm10_canonical_desc(raw: str) -> Optional[str]:
     """OCR 雜訊字樣 -> 標準費用名稱。抓不到任何已知項目、但看起來是
@@ -1286,11 +1319,15 @@ def _mm10_item_block(text: str) -> str:
 
 
 def _mm10_items(text: str, si_no: str, dn_no: str) -> List[Dict]:
-    """逐列判斷 SI/DN：有 Qty/Unit Price 欄的 SI 費用列會印成『品名 1 單價
-    junk 金額』，因為 Qty=1，單價跟金額剛好是同一個數字印兩次；代墊款的
-    DN 費用列沒有 Qty/Unit Price 欄，只印一個金額。用『這一列抓到幾個金額、
-    前後是否相等』判斷比直接找有沒有一個單獨的『1』準，因為掃描檔 OCR
-    偶爾會在 DN 列也混進一個雜訊『1』(例如 "MACCS Fées 1 ' 30,000" 其實
+    """逐列判斷 SI/DN：先看費用名稱本身 (_MM10_SI_CANONICAL_DESCS)，固定是
+    Hutchison 自己收的服務費 (SI) 就算 SI，固定是代墊款就算 DN；這個比對比
+    OCR 數字結構準，因為掃描檔常常漏讀 SI 列裡重複的單價那一欄 (使用者
+    2026-12-29 抽查發現，見上方常數說明)。只有遇到清單外的新名稱 (還沒收錄
+    的費用類型) 才退回舊的數字結構判斷：有 Qty/Unit Price 欄的 SI 費用列會
+    印成『品名 1 單價 junk 金額』，Qty=1，單價跟金額剛好是同一個數字印兩次；
+    代墊款的 DN 費用列沒有 Qty/Unit Price 欄，只印一個金額。用『這一列抓到
+    幾個金額、前後是否相等』判斷比直接找有沒有一個單獨的『1』準，因為掃描檔
+    OCR 偶爾會在 DN 列也混進一個雜訊『1』(例如 "MACCS Fées 1 ' 30,000" 其實
     只有 1 個金額)，見上方供應商說明。"""
     items: List[Dict] = []
     for raw_line in _mm10_item_block(text).splitlines():
@@ -1306,7 +1343,10 @@ def _mm10_items(text: str, si_no: str, dn_no: str) -> List[Dict]:
         if desc is None:
             continue
         values = [_mm10_num(n) for n in nums]
-        is_si = len(values) >= 2 and values[0] == values[-1]
+        if desc in _MM10_SI_CANONICAL_DESCS or desc.endswith("Customs Brokerage Fees (Sea)-Exp"):
+            is_si = True
+        else:
+            is_si = len(values) >= 2 and values[0] == values[-1]
         amount = values[-1]
         if "Commerical Tax" in desc:
             items.append({"invoice_no": si_no, "description": desc, "amount": None, "vat": amount})

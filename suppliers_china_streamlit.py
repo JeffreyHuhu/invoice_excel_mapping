@@ -7748,6 +7748,14 @@ _CH24_LABELS = ("打單及碼頭費", "橋路費", "檢疫費", "過夜費", "�
 
 def detect_ch24(text: str) -> bool:
     t = text.upper()
+    # 緬甸 MM10 Hutchison 帳單 (suppliers_myanmar_streamlit.py) 常夾帶多頁
+    # 附件，其中可能有其他承運人實際印著 LUXAN/LOGISTICS 字樣的文件，把整份
+    # Hutchison 帳單誤判成這裡 (使用者 2026-12-29 抽查發現)。用信頭
+    # "HUTCHISONPORTS" (無空格，向量版 logo 文字，讀取穩定不會拼錯) 排除；
+    # 要同時比對到 "LOGISTICS"，Hutchison Ports 集團其他子公司的單據也印
+    # 同一個 HUTCHISONPORTS logo 但不印 LOGISTICS，不應該被這裡排除。
+    if "HUTCHISONPORTS" in t and "LOGISTICS" in t:
+        return False
     return "LUXAN" in t and "LOGISTICS" in t
 
 

@@ -260,6 +260,15 @@ def detect_kuehne_nagel(text: str) -> bool:
     # DHL 快遞帳單的附件/託運人可能印 KUEHNE NAGEL (2026-11-03 低等級 SRGR002928462)
     if _is_dhl_express_bill(text):
         return False
+    # 緬甸 MM10 Hutchison 帳單 (suppliers_myanmar_streamlit.py) 常夾帶多頁
+    # 附件，其中可能有其他承運人實際印著 KUEHNE/NAGEL 字樣的文件，把整份
+    # Hutchison 帳單誤判成這裡 (使用者 2026-12-29 抽查發現)。用信頭
+    # "HUTCHISONPORTS" (無空格，向量版 logo 文字，讀取穩定不會拼錯) 排除；
+    # 要同時比對到 "LOGISTICS"，Hutchison Ports 集團其他子公司 (例如貨櫃場
+    # Myanmar International Terminals Thilawa Limited) 的單據也印同一個
+    # HUTCHISONPORTS logo 但不印 LOGISTICS，不應該被這裡排除。
+    if "HUTCHISONPORTS" in upper and "LOGISTICS" in upper:
+        return False
     return "KUEHNE" in upper and "NAGEL" in upper
 
 
@@ -1129,6 +1138,12 @@ def detect_maersk(text: str) -> bool:
     # 設定擷取時字間空白寬度是 0，"SERVICES MYANMAR" 會被併成
     # "SERVICESMYANMAR" 沒有空白，用 \s* 容許零個或多個空白才抓得到。
     if re.search(r"SERVICES\s*MYANMAR", upper):
+        return False
+    # 中國 CH11 (Maersk Logistics & Services China Limited，人民幣) 另有規則；
+    # 字型缺字時公司名稱才會整段殘缺讀不到這幾個字，公司名稱還看得清楚時
+    # (例如帳單的「开户」/Account Name 欄、或分公司頁尾) 會被這裡誤判
+    # (2026-12-27 CH11 福州/深圳分公司樣本)。
+    if re.search(r"SERVICES\s*CHINA", upper):
         return False
     # DSV 帳單 (頁首 "INVOICE ID610184985 ORIGINAL"、費用表 "CHARGES IN IDR") 內文可能提到
     # MAERSK LOGISTICS，不是 MAERSK 的帳單 (2026-10-30 DSV "INVOICE - ID610184985 …")
@@ -4695,8 +4710,14 @@ def detect_dhl(text: str) -> bool:
     # extract_text_from_pdf() 合併全部頁面) 會混進 "DHL EXPRESS" 字樣，把這份
     # Hutchison 帳單誤判成 DHL (2026-12-24 樣本 20251000.pdf)。MM10 自己的
     # detect 比對第 1 頁重新 OCR 過的文字才找得到帳單內容，這裡用公司全名排除，
-    # 不影響其他真正的 DHL 帳單 (不會印這幾個字)。
-    if "HUTCHISON LOGISTICS MYANMAR" in upper:
+    # 不影響其他真正的 DHL 帳單 (不會印這幾個字)。"HUTCHISON LOGISTICS
+    # MYANMAR" 這個公司全名本身在部分掃描檔會被OCR拼錯 (Hutchlson等)，排除
+    # 失敗，另外加信頭 "HUTCHISONPORTS" (無空格，向量版 logo 文字，讀取穩定
+    # 不會拼錯) 當備援排除依據 (使用者 2026-12-29 抽查發現)；要同時比對到
+    # "LOGISTICS"，Hutchison Ports 集團其他子公司的單據也印同一個
+    # HUTCHISONPORTS logo 但不印 LOGISTICS，不應該被這裡排除。
+    if "HUTCHISON LOGISTICS MYANMAR" in upper or (
+            "HUTCHISONPORTS" in upper and "LOGISTICS" in upper):
         return False
     # 柬埔寨 KH04 DHL Express (Cambodia) Ltd. 帳單 (suppliers_cambodia_streamlit.py)
     # 也印著 "DHL EXPRESS"，會被這裡先認走；用這家公司的稅籍號碼 (VAT No.
