@@ -9250,6 +9250,14 @@ register_supplier(
 # 不能假設整批檔案都算 Glostar。抓不到收件人就留 None，不要用資料夾裡
 # 最常見的客戶名稱頂替。
 #
+# ⚠️ "Invoice"/"receipt" 版面的 "TO" 欄位常常留空 (版面上根本沒印收件
+# 客戶)，這是這次 60 份低信心樣本幾乎全部缺收件人的主因。好在同一份
+# 檔案一定有 "Kwitansi" 分頁，裡面 "Sudah Terima dari : PT. ..." (印尼文
+# 「已收到款項，來自...」) 就是這次請款的客戶，拿來補 "TO" 留空時的收件
+# 人 (見下面 _sinar_jaya_kwitansi_consignee()，2026-12-29 新增)。只在
+# 「TO」抓不到時才用這個補，抓得到就不覆蓋 (維持上面「同檔案可能兩個
+# 客戶」的判斷)。
+#
 # ⚠️ "Kwitansi" 分頁不是帳單，是已經開立的子發票 (例如 290A/290B) 的
 # 收款確認單，金額會跟 Invoice/receipt 分頁重複，不能另外當成一張發票
 # 擷取——好在它的版面沒有 "DESCRIPTION" 表頭，下面 _sinar_jaya_sheet()
@@ -9277,6 +9285,7 @@ _SINAR_JAYA_TOTAL_RE = re.compile(r"^TOTAL\b", re.IGNORECASE)
 _SINAR_JAYA_SAY_RE = re.compile(r"^(SAY\s*:?|IN\s*WORD)$", re.IGNORECASE)
 _SINAR_JAYA_SKIP_LABEL_RE = re.compile(r"^(-+|:+|RP\.?|\d+)$", re.IGNORECASE)
 _SINAR_JAYA_TO_RE = re.compile(r"^TO\s*:?\s*(PT\.?\s+\S.*)$", re.IGNORECASE)
+_SINAR_JAYA_TERIMA_RE = re.compile(r"TERIMA\s*DARI", re.IGNORECASE)
 
 
 def _sinar_jaya_date(text: str) -> Optional[str]:
@@ -9319,6 +9328,20 @@ def _sinar_jaya_consignee(rows: List[list]) -> Optional[str]:
                 for t2 in texts[i + 1:]:
                     if t2.strip():
                         return f"PT. {t2.strip()}"
+    return None
+
+
+def _sinar_jaya_kwitansi_consignee(book) -> Optional[str]:
+    """"TO" 欄位常常留空 (真正帳單版面沒印收件客戶)，但同一份檔案的
+    "Kwitansi" 收款確認分頁一定有 "Sudah Terima dari : PT. ..." (印尼文
+    "已收到款項，來自..."，即這次請款的客戶)。抽樣 60 份全部都找得到這一
+    列，拿來補 "TO" 留空時的收件人 (2026-12-29)。不限定分頁名稱，直接掃
+    全部分頁找這個標籤，比對分頁名稱更不怕命名方式不同。"""
+    for _, rows in book.sheets:
+        for r in rows[:20]:
+            v = _sinar_jaya_row_value(r, _SINAR_JAYA_TERIMA_RE)
+            if v:
+                return re.sub(r"\s+", " ", v).strip()
     return None
 
 
@@ -9423,11 +9446,17 @@ def _sinar_jaya_sheet(rows: List[list]) -> Optional[Tuple[Dict, Dict]]:
 def _sinar_jaya_sheets(book) -> Tuple[List[Dict], List[Dict]]:
     invoices: List[Dict] = []
     totals: List[Dict] = []
+    fallback_consignee = None
     for _, rows in book.sheets:
         got = _sinar_jaya_sheet(rows)
         if got:
-            invoices.append(got[0])
-            totals.append(got[1])
+            invoice, total = got
+            if invoice["header"]["consignee"] is None:
+                if fallback_consignee is None:
+                    fallback_consignee = _sinar_jaya_kwitansi_consignee(book) or ""
+                invoice["header"]["consignee"] = fallback_consignee or None
+            invoices.append(invoice)
+            totals.append(total)
     return invoices, totals
 
 
