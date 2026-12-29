@@ -2736,7 +2736,7 @@ def _last_day_of_month_from_filename(path: str) -> Optional[str]:
 # 避免模組載入順序問題 (_DATE_MONTH_ABBR_TO_NUM 定義在這份檔案後面)
 _TEXT_SCAN_MONTH_ABBR = "JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC"
 _TEXT_DATE_DD_MON_YYYY_RE = re.compile(
-    rf"(?<!\w)(\d{{1,2}})[ .](?:{_TEXT_SCAN_MONTH_ABBR})[ .](\d{{4}})(?!\w)", re.IGNORECASE
+    rf"(?<!\w)(\d{{1,2}})[ .\-](?:{_TEXT_SCAN_MONTH_ABBR})[ .\-](\d{{4}})(?!\w)", re.IGNORECASE
 )
 _TEXT_DATE_NUMERIC_RE = re.compile(r"(?<!\d)(\d{1,2})[./\-](\d{1,2})[./\-](\d{4})(?!\d)")
 _TEXT_DATE_ISO_RE = re.compile(r"(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)")

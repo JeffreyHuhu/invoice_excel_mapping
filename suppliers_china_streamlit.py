@@ -25,6 +25,7 @@ from extract_utils_streamlit import (
 )
 from suppliers_common_streamlit import (
     _search, _format_date_en_from_month_name, _format_date_en, _dsv_parse_date,
+    has_hutchison_logistics_header,
 )
 
 
@@ -7751,10 +7752,12 @@ def detect_ch24(text: str) -> bool:
     # 緬甸 MM10 Hutchison 帳單 (suppliers_myanmar_streamlit.py) 常夾帶多頁
     # 附件，其中可能有其他承運人實際印著 LUXAN/LOGISTICS 字樣的文件，把整份
     # Hutchison 帳單誤判成這裡 (使用者 2026-12-29 抽查發現)。用信頭
-    # "HUTCHISONPORTS" (無空格，向量版 logo 文字，讀取穩定不會拼錯) 排除；
-    # 要同時比對到 "LOGISTICS"，Hutchison Ports 集團其他子公司的單據也印
-    # 同一個 HUTCHISONPORTS logo 但不印 LOGISTICS，不應該被這裡排除。
-    if "HUTCHISONPORTS" in t and "LOGISTICS" in t:
+    # 信頭 logo 字樣 (has_hutchison_logistics_header()，向量版文字，比掃描
+    # 本文穩定) 排除；要同時比對到 "LOGISTICS"，Hutchison Ports 集團其他
+    # 子公司的單據也印同一個 logo 但不印 LOGISTICS，不應該被這裡排除；logo
+    # 本身也可能被 OCR 誤讀單一字元，所以用寬鬆 regex 而非純字串比對，見該
+    # 函式說明。
+    if has_hutchison_logistics_header(t):
         return False
     return "LUXAN" in t and "LOGISTICS" in t
 

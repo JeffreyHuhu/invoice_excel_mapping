@@ -42,7 +42,7 @@ from suppliers_common_streamlit import (
     _format_date_en, _format_date_en_from_month_name,
     _MONTH_ABBR_EN, _MONTH_NAME_TO_NUM, _VOLUME_BOX_RE,
     _EN_MONTHS_ABBR, _is_dhl_vnpt, _dsv_parse_date,
-    _vn_text, _vn_num, _vn_amount, _vn_cell,
+    _vn_text, _vn_num, _vn_amount, _vn_cell, has_hutchison_logistics_header,
 )
 
 # ===========================================================================
@@ -262,12 +262,13 @@ def detect_kuehne_nagel(text: str) -> bool:
         return False
     # 緬甸 MM10 Hutchison 帳單 (suppliers_myanmar_streamlit.py) 常夾帶多頁
     # 附件，其中可能有其他承運人實際印著 KUEHNE/NAGEL 字樣的文件，把整份
-    # Hutchison 帳單誤判成這裡 (使用者 2026-12-29 抽查發現)。用信頭
-    # "HUTCHISONPORTS" (無空格，向量版 logo 文字，讀取穩定不會拼錯) 排除；
-    # 要同時比對到 "LOGISTICS"，Hutchison Ports 集團其他子公司 (例如貨櫃場
-    # Myanmar International Terminals Thilawa Limited) 的單據也印同一個
-    # HUTCHISONPORTS logo 但不印 LOGISTICS，不應該被這裡排除。
-    if "HUTCHISONPORTS" in upper and "LOGISTICS" in upper:
+    # Hutchison 帳單誤判成這裡 (使用者 2026-12-29 抽查發現)。用信頭 logo
+    # 字樣排除 (has_hutchison_logistics_header()，向量版文字，比掃描本文
+    # 穩定；仍要同時比對到 "LOGISTICS"，Hutchison Ports 集團其他子公司
+    # (例如貨櫃場 Myanmar International Terminals Thilawa Limited) 的單據
+    # 也印同一個 logo 但不印 LOGISTICS，不應該被這裡排除；logo 本身也可能被
+    # OCR 誤讀單一字元，所以用寬鬆 regex 而非純字串比對，見該函式說明)。
+    if has_hutchison_logistics_header(upper):
         return False
     return "KUEHNE" in upper and "NAGEL" in upper
 
@@ -4712,12 +4713,12 @@ def detect_dhl(text: str) -> bool:
     # detect 比對第 1 頁重新 OCR 過的文字才找得到帳單內容，這裡用公司全名排除，
     # 不影響其他真正的 DHL 帳單 (不會印這幾個字)。"HUTCHISON LOGISTICS
     # MYANMAR" 這個公司全名本身在部分掃描檔會被OCR拼錯 (Hutchlson等)，排除
-    # 失敗，另外加信頭 "HUTCHISONPORTS" (無空格，向量版 logo 文字，讀取穩定
-    # 不會拼錯) 當備援排除依據 (使用者 2026-12-29 抽查發現)；要同時比對到
-    # "LOGISTICS"，Hutchison Ports 集團其他子公司的單據也印同一個
-    # HUTCHISONPORTS logo 但不印 LOGISTICS，不應該被這裡排除。
-    if "HUTCHISON LOGISTICS MYANMAR" in upper or (
-            "HUTCHISONPORTS" in upper and "LOGISTICS" in upper):
+    # 失敗，另外加信頭 logo 字樣 (has_hutchison_logistics_header()，向量版
+    # 文字，比掃描本文穩定) 當備援排除依據 (使用者 2026-12-29 抽查發現)；
+    # 要同時比對到 "LOGISTICS"，Hutchison Ports 集團其他子公司的單據也印
+    # 同一個 logo 但不印 LOGISTICS，不應該被這裡排除；logo 本身也可能被
+    # OCR 誤讀單一字元，所以用寬鬆 regex 而非純字串比對，見該函式說明。
+    if "HUTCHISON LOGISTICS MYANMAR" in upper or has_hutchison_logistics_header(upper):
         return False
     # 柬埔寨 KH04 DHL Express (Cambodia) Ltd. 帳單 (suppliers_cambodia_streamlit.py)
     # 也印著 "DHL EXPRESS"，會被這裡先認走；用這家公司的稅籍號碼 (VAT No.

@@ -24,7 +24,7 @@ from typing import Dict, List, Optional
 from extract_utils_streamlit import register_supplier
 from suppliers_common_streamlit import (
     _format_date_en, _format_date_en_from_month_name, _dsv_parse_date,
-    _vn_text, _vn_num, _vn_amount, _vn_cell,
+    _vn_text, _vn_num, _vn_amount, _vn_cell, has_hutchison_logistics_header,
 )
 
 
@@ -1045,18 +1045,20 @@ def detect_mm10(text: str) -> bool:
     Logistlcs"、"Hutchkon"、"l-lutchison"等各種拼字錯誤)，造成比對失敗、
     退而被 DHL/CH24/DSV_VN/KUEHNE_NAGEL 等關鍵字較寬鬆的供應商誤判命中
     (使用者 2026-12-29 抽查 MM10-辨識等級(低) 發現)。改用信頭上「HUTCHISON
-    PORTS / HUTCHISON LOGISTICS」兩行 logo 字樣當備援判斷依據：這是向量版
-    文字而非掃描 OCR，抽樣樣本中讀取穩定度 100%，不會被拼錯 (公司全名本身
-    "Hutchison Logistics Myanmar Company" 才會拼錯，logo 這兩行不會)。要同
-    時比對到 "HUTCHISONPORTS" 和 "LOGISTICS" 兩者，不能只看 HUTCHISONPORTS
-    ——Hutchison Ports 集團旗下其他子公司 (例如貨櫃場 Myanmar International
-    Terminals Thilawa Limited) 的單據信頭也印同一個 HUTCHISONPORTS logo，
-    但不會印 "LOGISTICS"，只看 HUTCHISONPORTS 會把那些非 Hutchison
-    Logistics 帳單的附件也誤判進來 (2026-12-29 sample4.pdf 第 7 頁 MITT
-    Terminal Charges Collection Form 實測)。"""
+    PORTS / HUTCHISON LOGISTICS」兩行 logo 字樣當備援判斷依據 (見
+    suppliers_common_streamlit.py 的 has_hutchison_logistics_header())：
+    這是向量版文字而非掃描 OCR，比公司全名穩定，但仍可能被誤讀單一字元
+    (例如 "I" 讀成撇號 "HUTCH'SONPORTS"，實際重新轉檔樣本
+    SI-0-13917- 246992019-MPC-LCL_0001.pdf 發現)，所以用寬鬆 regex 而非單純
+    字串比對。要同時比對到 HUTCHISONPORTS 和 "LOGISTICS" 兩者，不能只看
+    HUTCHISONPORTS——Hutchison Ports 集團旗下其他子公司 (例如貨櫃場 Myanmar
+    International Terminals Thilawa Limited) 的單據信頭也印同一個
+    HUTCHISONPORTS logo，但不會印 "LOGISTICS"，只看 HUTCHISONPORTS 會把那些
+    非 Hutchison Logistics 帳單的附件也誤判進來 (2026-12-29 sample4.pdf
+    第 7 頁 MITT Terminal Charges Collection Form 實測)。"""
     upper = text.upper()
     return ("HUTCHISON LOGISTICS MYANMAR COMPANY" in upper
-            or ("HUTCHISONPORTS" in upper and "LOGISTICS" in upper))
+            or has_hutchison_logistics_header(upper))
 
 
 def _mm10_rescue_totals_text(page) -> str:

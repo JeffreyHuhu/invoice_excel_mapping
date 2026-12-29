@@ -36,7 +36,7 @@ from suppliers_common_streamlit import (
     _format_date_en, _format_date_en_from_month_name,
     _MONTH_ABBR_EN, _MONTH_NAME_TO_NUM, _VOLUME_BOX_RE,
     _EN_MONTHS_ABBR, _is_dhl_vnpt, _dsv_parse_date,
-    _vn_text, _vn_num, _vn_amount, _vn_cell,
+    _vn_text, _vn_num, _vn_amount, _vn_cell, has_hutchison_logistics_header,
 )
 
 # ===========================================================================
@@ -817,14 +817,16 @@ def detect_dsv_vn(text: str) -> bool:
     固定有 "(MM1)"，越南帳單不會有，用這個排除 (抽樣 2026-12-25 發現)。
     緬甸 MM10 Hutchison 帳單 (suppliers_myanmar_streamlit.py) 常夾帶多頁
     附件，其中可能有真正的 DSV 文件印著 "DSV AIR & SEA"，把整份 Hutchison
-    帳單誤判成這裡 (使用者 2026-12-29 抽查發現)。用信頭 "HUTCHISONPORTS"
-    (無空格，向量版 logo 文字，讀取穩定不會拼錯) 排除，不影響 MM08 本身的
-    排除判斷；要同時比對到 "LOGISTICS"，Hutchison Ports 集團其他子公司的
-    單據也印同一個 HUTCHISONPORTS logo 但不印 LOGISTICS，不應該被這裡排除。
+    帳單誤判成這裡 (使用者 2026-12-29 抽查發現)。用信頭 logo 字樣排除
+    (has_hutchison_logistics_header()，向量版文字，比掃描本文穩定)，不影響
+    MM08 本身的排除判斷；要同時比對到 "LOGISTICS"，Hutchison Ports 集團其他
+    子公司的單據也印同一個 logo 但不印 LOGISTICS，不應該被這裡排除；logo
+    本身也可能被 OCR 誤讀單一字元，所以用寬鬆 regex 而非純字串比對，見該
+    函式說明。
     """
     upper = text.upper()
     return ("DSV AIR & SEA" in upper and not _is_dhl_vnpt(text) and "(MM1)" not in upper
-            and not ("HUTCHISONPORTS" in upper and "LOGISTICS" in upper)
+            and not has_hutchison_logistics_header(upper)
             and ("VND" in upper or "VIỆT NAM" in upper or "VIET NAM" in upper))
 
 

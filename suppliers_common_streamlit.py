@@ -205,3 +205,20 @@ def _vn_amount(value) -> Optional[float]:
 
 def _vn_cell(row: list, col: Optional[int]):
     return row[col] if col is not None and col < len(row) else None
+
+
+# 緬甸 MM10 Hutchison Logistics Myanmar 信頭「HUTCHISON PORTS / HUTCHISON
+# LOGISTICS」兩行 logo 字樣，跨國家供應商共用 (suppliers_myanmar_streamlit.py
+# 的 detect_mm10() 用它辨識，suppliers_indonesia/vietnam/china_streamlit.py
+# 的 detect_dhl/detect_ch24/detect_dsv_vn/detect_kuehne_nagel 用它排除誤判，
+# 見各自檔案的說明；2026-12-29 建立)。這兩行雖然是向量版文字，比掃描本文穩定，
+# 仍可能被 OCR 誤讀單一字元 (例如 "I" 讀成撇號 "HUTCH'SONPORTS"，樣本
+# SI-0-13917- 246992019-MPC-LCL_0001.pdf)，用寬鬆 regex 吸收，不要改回單純
+# 字串比對。
+_HUTCHISON_PORTS_RE = re.compile(r"HUTCH.{0,2}SONPORTS")
+
+
+def has_hutchison_logistics_header(upper_text: str) -> bool:
+    """`upper_text` 要先轉大寫 (呼叫端已經轉過的 `text.upper()`，不要在這裡
+    重複轉換，避免重複掃描整份文字)。"""
+    return bool(_HUTCHISON_PORTS_RE.search(upper_text)) and "LOGISTICS" in upper_text
