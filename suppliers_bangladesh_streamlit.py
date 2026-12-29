@@ -1300,6 +1300,11 @@ def detect_bd07(text: str) -> bool:
 
 _BD07_BILL_DATE_RE = re.compile(
     r"Bill\s*No.*?(JTC\S*).*?Date.*?(\d{1,2})-([A-Za-z]{3})-(\d{2,4})", re.IGNORECASE)
+# 發票號碼單獨抓一次：少數版型 (例如沒有「Date :」接在 Bill No 後面，只有
+# 頁首印出時間的 "Print Date") 讓上面那個合併 regex 整個比對失敗，連帶把
+# 本來讀得到的發票號碼也弄丟。發票號碼有獨立備援，日期缺的話交給
+# _fill_missing_invoice_date() 的備援順序 (見最高指導原則第 7 點)。
+_BD07_BILL_NO_RE = re.compile(r"Bill\s*No\s*[:+]?\s*(JTC\S*)", re.IGNORECASE)
 _BD07_ACCOUNT_RE = re.compile(r"Account\s*[:+]?\s*(.+)", re.IGNORECASE)
 # 值可能是空白 (行尾沒東西、緊接著換行到下一欄位)；結尾用 [ \t]* 不要用
 # \s*，\s 會跨行吃到下一行標籤的文字 (例如把 "EP/IP" 當成 AWB No 的值)。
@@ -1309,7 +1314,11 @@ _BD07_PACKAGES_RE = re.compile(
     r"Packages\s*[:+]?\s*(\d+)\s*,?\s*Weight\s*[:+]?\s*([\d.]+)\s*KGS,?\s*"
     r"Volume\s*[:+]?\s*([\d.]+)\s*CBM.*?Invoice\s*No\s*[:+]?\s*(\S+)", re.IGNORECASE)
 _BD07_CF_RE = re.compile(r"C\s*&\s*F\s*Commission.*?:\s*([\d,]+\.\d{2})", re.IGNORECASE)
-_BD07_TOTAL_RE = re.compile(r"Total\s*\(\s*Tk[.,]?\s*\)\s*:?\s*([\d,]+\.\d{2})", re.IGNORECASE)
+# 括號字元用 [(\[{] / [)\]}] 容錯：掃描頁 OCR 常把右括號讀成 "}"，或兩邊都
+# 讀成大括號 ("Total {Tk.}")，固定只認 "()" 會讓這一頁完全抓不到總額、無法
+# 勾稽 (變成 NO_TOTAL_AUDIT)。
+_BD07_TOTAL_RE = re.compile(
+    r"Total\s*[(\[{]\s*Tk[.,]?\s*[)\]}]\s*:?\s*([\d,]+\.\d{2})", re.IGNORECASE)
 
 
 def _bd07_extract_total(text: str) -> Optional[float]:
@@ -1322,6 +1331,7 @@ def parse_bd07(text: str) -> Dict:
     main_text, items_text = (text.split("\n[[ITEMS]]\n", 1) + [""])[:2]
 
     bill_m = _BD07_BILL_DATE_RE.search(main_text)
+    bill_no_m = _BD07_BILL_NO_RE.search(main_text)
     year = None
     if bill_m:
         year = int(bill_m.group(4))
@@ -1335,7 +1345,7 @@ def parse_bd07(text: str) -> Dict:
     header = {
         "invoice_date": (_format_date_en_from_month_name(bill_m.group(2), bill_m.group(3), year)
                          if bill_m else None),
-        "invoice_no": bill_m.group(1) if bill_m else None,
+        "invoice_no": bill_m.group(1) if bill_m else (bill_no_m.group(1) if bill_no_m else None),
         "supplier": _BD07_SUPPLIER,
         "consignee": account_m.group(1).strip() if account_m else None,
         "order_no": pkg_m.group(4) if pkg_m else NA,
