@@ -651,7 +651,8 @@ def detect_kh05_usd(text: str) -> bool:
     # STATEMENT OF ACCOUNT (對帳單彙總表) 不是帳單，不要承認 (見區塊說明 C)。
     if "STATEMENT OF ACCOUNT" in upper:
         return False
-    return "TAX INVOICE" in upper
+    # DEBIT NOTE 是 Format D (見區塊說明 D)，跟 Format A/B 的 TAX INVOICE 抬頭不同。
+    return "TAX INVOICE" in upper or "DEBIT NOTE" in upper
 
 
 _KH05_INV_NO_RE = re.compile(r"INV No\s*:\s*(\S+)")
@@ -678,14 +679,78 @@ _KH05_DEST_RE = re.compile(r"DEST\.\s*:\s*([A-Z]{2,5})\b")
 # 的文字已經還原成完整單字，剩下的差異只是 Format A 後面接著 WEIGHT 標籤
 # (同一行)、Format B 這一行就結束 (換行)，兩種都要接住。
 _KH05_SHIPPER_RE = re.compile(r"SHIPPER\s*:\s*(.+?)\s*(?:/WEIGHT\b|$)", re.MULTILINE)
-# 費用列："No DESCRIPTION Quantity UNIT UNIT PRICE TOTAL AMOUNT"
+# 費用列："No DESCRIPTION Quantity UNIT UNIT PRICE TOTAL AMOUNT"。品名常見
+# 帶括號夾註 (車型/日期/車號，例 "TRUCKING FEE (2.5T 2W/H 3A-4163 25-AUG)")
+# 或加號 (例 "LOCAL CHARGE +AMEND FEE AT DHL")，字元集合要含 ()/+ (2026-12-29
+# 大量重轉發現：漏了這兩種字元，整行比對失敗，整張發票費用列全部掉光，
+# 誤判成「低」)。
 _KH05_ITEM_RE = re.compile(
-    r"^\d+\s+(?P<desc>[A-Z][A-Za-z0-9/,.\-&' ]*?)\s+(?P<qty>\d+)\s+(?P<unit>\S+)\s+"
+    r"^\d+\s+(?P<desc>[A-Z][A-Za-z0-9/,.\-&'()+ ]*?)\s+(?P<qty>\d+)\s+(?P<unit>\S+)\s+"
     r"(?P<price>[\d,]+(?:\.\d+)?)\s+(?P<amount>[\d,]+\.\d{2})\s*$",
     re.MULTILINE)
 _KH05_TOTAL_RE = re.compile(r"TOTAL AMOUNT\s+([\d,]+\.\d{2})")
 _KH05_VAT_RE = re.compile(r"VAT\(10%\)\s*([\d,]+\.\d{2})?")
 _KH05_GRAND_TOTAL_RE = re.compile(r"GRAND TOTAL IN DOLLAR\s+([\d,]+\.\d{2})")
+
+# Format D (DEBIT NOTE，2026-12-29 大量重轉發現的新版型；進口 空運，客戶
+# POU CHEN。抬頭、欄位標籤跟 Format A/B 完全不同，獨立一組 regex)：
+# - "NO. :" 是內部單號 (對應 order_no)、"REF NO. :" 才是帳單號碼 (對應
+#   invoice_no)，跟 Format A/B 的 "INV No"/"Ref No" 角色相反，不要套錯。
+# - 沒有 SHIPPER 欄位，固定 N/A。
+# - 日期是 "DD-MMM-YYYY" (例 04-MAY-2026)，跟 Format A/B 的 "DD/MM/YYYY" 不同。
+# - VAT 是每個品項自帶 TAX 欄 (CLAUDE.md VAT 稽核分類 1)，不是整張一列稅金。
+_KH05D_NAME_DATE_RE = re.compile(
+    r"CUSTOMER NAME\s*:\s*(.+?)\s*DATE\s*:\s*(\d{1,2})-([A-Za-z]{3})-(\d{4})")
+_KH05D_ORDER_NO_RE = re.compile(r"CUSTOMER CODE\s*:\s*\S+\s+NO\.\s*:\s*(\S+)")
+_KH05D_REF_NO_RE = re.compile(r"REF NO\.\s*:\s*(\S+)")
+_KH05D_MAWB_RE = re.compile(r"MAWB NO\.\s*:\s*(\S+)")
+_KH05D_HAWB_RE = re.compile(r"HAWB NO\.\s*:\s*(\S+)")
+_KH05D_ROUTING_RE = re.compile(r"ROUTING\s*:\s*(.+?)\s*$", re.MULTILINE)
+_KH05D_PCS_WT_RE = re.compile(r"PCS/WT/CBM\s*:\s*(\S+)/([\d,.]+K)/")
+_KH05D_ITEM_RE = re.compile(
+    r"^(?P<desc>[A-Z][A-Za-z0-9/,.\-&'()+ ]*?)\s+USD\s+(?P<price>[\d,]+\.\d{2})\s+"
+    r"(?P<qty>\d+)/\s*(?P<unit>\S+)\s+(?P<tax>[\d,]+\.\d{2})\s+(?P<amount>[\d,]+\.\d{2})\s*$",
+    re.MULTILINE)
+_KH05D_SUBTOTAL_RE = re.compile(r"^USD\s+([\d,]+\.\d{2})\s*$", re.MULTILINE)
+_KH05D_TOTAL_RE = re.compile(r"TOTAL\s*:\s*([\d,]+\.\d{2})")
+
+
+def _parse_kh05_debit_note(cleaned: str) -> Dict:
+    name_date_m = _KH05D_NAME_DATE_RE.search(cleaned)
+    order_m = _KH05D_ORDER_NO_RE.search(cleaned)
+    ref_m = _KH05D_REF_NO_RE.search(cleaned)
+    mawb_m = _KH05D_MAWB_RE.search(cleaned)
+    hawb_m = _KH05D_HAWB_RE.search(cleaned)
+    flight_m = _KH05_FLIGHT_RE.search(cleaned)
+    routing_m = _KH05D_ROUTING_RE.search(cleaned)
+    pcs_m = _KH05D_PCS_WT_RE.search(cleaned)
+
+    header = {
+        "invoice_no": ref_m.group(1) if ref_m else None,
+        "invoice_date": (_format_date_en_from_month_name(*name_date_m.group(2, 3, 4))
+                          if name_date_m else None),
+        "supplier": "DOLPHIN INTERNATIONAL TRANSPORTATION CO.,LTD",
+        "consignee": name_date_m.group(1).strip() if name_date_m else None,
+        "order_no": order_m.group(1) if order_m else None,
+        "shipper": "N/A",
+        "arrive_date": "N/A",
+        "onboard_date": "N/A",
+        "bl_no": hawb_m.group(1) if hawb_m else None,
+        "mbl_no": mawb_m.group(1) if mawb_m else None,
+        "port_of_loading": routing_m.group(1).strip().rstrip("-").strip() if routing_m else None,
+        "port_of_discharge": "N/A",
+        "volume": f"{pcs_m.group(1)} / {pcs_m.group(2)}" if pcs_m else None,
+        "vessel": flight_m.group(1) if flight_m else None,
+        "container_no": "N/A",
+    }
+
+    items = [{
+        "description": m.group("desc").strip(),
+        "amount": _kh05_num(m.group("amount")),
+        "vat": _kh05_num(m.group("tax")),
+    } for m in _KH05D_ITEM_RE.finditer(cleaned)]
+
+    return {"header": {}, "items": [{**header, **it} for it in (items or [{}])]}
 
 
 def parse_kh05_usd(text: str) -> Dict:
@@ -694,6 +759,10 @@ def parse_kh05_usd(text: str) -> Dict:
         return {"header": {}, "items": []}  # 彙總表不轉 (見區塊說明 C)
 
     cleaned = _kh05_clean(text)
+
+    if "CUSTOMER CODE" in cleaned.upper():
+        return _parse_kh05_debit_note(cleaned)  # Format D，見上方區塊說明
+
     no_m = _KH05_INV_NO_RE.search(cleaned)
     date_m = _KH05_DATE_RE.search(cleaned)
     customer_m = _KH05_CUSTOMER_RE.search(cleaned)
@@ -777,6 +846,11 @@ def _kh05_usd_totals(text: str, which: str):
     if "STATEMENT OF ACCOUNT" in text.upper():
         return None
     cleaned = _kh05_clean(text)
+    if "CUSTOMER CODE" in cleaned.upper():
+        # Format D：未稅小計是獨立一行 "USD 220.00"，含稅總額是 "TOTAL : 242.00"。
+        m = (_KH05D_SUBTOTAL_RE.search(cleaned) if which == "net"
+             else _KH05D_TOTAL_RE.search(cleaned))
+        return _kh05_num(m.group(1)) if m else None
     m = _KH05_TOTAL_RE.search(cleaned) if which == "net" else _KH05_GRAND_TOTAL_RE.search(cleaned)
     return _kh05_num(m.group(1)) if m else None
 
