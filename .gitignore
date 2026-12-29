@@ -7,6 +7,7 @@ expense_dashboard/dashboard_config.json
 expense_dashboard/build/
 expense_dashboard/dist/
 test_samples/CH07/
+test_samples/BD07_JANE_TRADING/
 test_samples/ECOMET/sample4.xls
 test_samples/ECOMET/sample4_ref.xlsx
 test_samples/ECOMET/sample5.xls
