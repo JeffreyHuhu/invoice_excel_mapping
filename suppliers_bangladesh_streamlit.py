@@ -1799,3 +1799,206 @@ register_supplier(
     page_text=_bd11_page_text, invoice_page=_bd11_invoice_page,
     extract_total=_bd11_extract_total,
 )
+
+
+# ===========================================================================
+# 供應商 BD16：M/S. FLORA & BROTHERS (PVT.) LTD. (廠商代號 100021010)
+# ===========================================================================
+# 幣別 BDT，沒有 VAT (純報關服務費 + C&F Commission)。一份 PDF 是很多張
+# C&F BILL (EXPORT 或 IMPORT) 合併掃成一份：每張 BILL 固定版面，1 個 Job No
+# (= invoice_no) 一張，主要內容都在同一實體頁；下一頁只印「Enclosure Type
+# 清單續頁 + 簽名欄」，沒有新資料，detect_bd16() 對這種續頁、以及最前面的
+# 送件函彙總頁 ("LOT / FORWARDING NO-" + SL 彙總表) 都回 False 排除掉
+# (multi_page=True 逐頁辨識，不用 invoice_page)。
+# "Bill No : F&B/EXP/ /2025" 這個欄位本身是空白範本 (同一份 PDF 裡每張都
+# 一樣)，不能當發票號碼；改用 Job No (例如 "F&B/KEPZ/714/2025") 當
+# invoice_no，跟送件函彙總表的 Job No 欄 (不含 "F&B/KEPZ/" 前綴跟
+# "/2025" 後綴) 對得起來。
+# 費用明細表格每一列用真正的表格框線 (page.rects 裡的水平分隔線) 當
+# 分界，不是靠文字座標的 top 值分組：Particulars 欄文字換行成 2~3 行時，
+# Serial/Amount 常常印在換行後的「中間那一行」，光看文字 top 值會把
+# 換行前後的敘述誤判成屬於別筆費用；框線才是唯一可靠的列邊界
+# (2026-12-29 用全部 8 份正式帳單、188 張發票驗證：逐筆金額加總 +
+# C&F Commission 100% 對上 "Total (Tk.) :"，才確認這個做法)。
+# Remarks 欄 (x0 約 295.98~493，每份樣本都固定印在 295.98 起，跟 Particulars
+# 欄最右的文字只差不到 6pt，所以用 293 當分界，不要用 296) 內容每張不同
+# (單位數量/備註)，跟 BD07 一樣
+# 不併進 Description。
+
+_BD16_SUPPLIER = "M/S. FLORA & BROTHERS (PVT.) LTD."
+
+
+def detect_bd16(text: str) -> bool:
+    upper = text.upper()
+    return "FLORA & BROTHERS" in upper and "C & F BILL" in upper
+
+
+def _bd16_parse_amount(raw: Optional[str]) -> Optional[float]:
+    if not raw:
+        return None
+    try:
+        return float(raw.replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _bd16_zero_na(value: Optional[str]) -> Optional[str]:
+    """帳單沒有值時印成 "0" 或 "0.00" (例如 AIR 件沒有 BL No/Vessel/
+    Container Number)，當成沒有值處理。"""
+    if not value:
+        return None
+    try:
+        return None if float(value) == 0 else value
+    except ValueError:
+        return value
+
+
+_BD16_JOBNO_RE = re.compile(r"Job No\s*:\s*(\S+)", re.IGNORECASE)
+_BD16_BILLDATE_RE = re.compile(r"Bill Date\s*:\s*(\d{1,2})/(\d{1,2})/(\d{2,4})", re.IGNORECASE)
+_BD16_ACCOUNT_RE = re.compile(r"^Account\s*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+_BD16_INVNO_RE = re.compile(r"Invoice\s*No\s*:\s*(\S+)", re.IGNORECASE)
+_BD16_BLNO_RE = re.compile(r"\bBL No\s*:\s*(\S+)", re.IGNORECASE)
+_BD16_BLDATE_RE = re.compile(r"BL No\s*:\s*\S+\s*-\s*DT:\s*(\d{1,2})/(\d{1,2})/(\d{2,4})", re.IGNORECASE)
+_BD16_DELIVERY_RE = re.compile(r"Delivery/Shipment Date\s*:\s*(\d{1,2})/(\d{1,2})/(\d{2,4})", re.IGNORECASE)
+_BD16_VESSEL_RE = re.compile(r"Vessel\s*:\s*(.+?)\s+BL No", re.IGNORECASE)
+_BD16_CONTAINER_RE = re.compile(r"Container Number\s*:\s*(\S+)", re.IGNORECASE)
+_BD16_PKG_RE = re.compile(r":\s*([\d.]+)\s*,\s*G\.Weight:\s*([\d.]+)\s*KGS", re.IGNORECASE)
+_BD16_TOTAL_RE = re.compile(r"Total\s*\(Tk\.?\)\s*:\s*([\d,]+\.\d{2})", re.IGNORECASE)
+_BD16_CF_RE = re.compile(r"C&F Commission\s*\(Tk\.?\)\s*:\s*([\d,]+\.\d{2})", re.IGNORECASE)
+
+
+def _bd16_table_bounds(page) -> Optional[Tuple[float, float]]:
+    """費用明細表的表頭 ("Serial Particulars Remarks Date Amount" 那一列)
+    跟表尾 ("Ass. Value: ... C&F Commission (Tk.) : ..." 那一列) 的 top
+    座標，找不到任一個就回傳 None (呼叫端退回整頁文字，不特別處理表格)。"""
+    header_top = footer_top = None
+    for w in page.extract_words():
+        word = w["text"].upper().rstrip(".")
+        if header_top is None and word == "SERIAL":
+            header_top = w["top"]
+            continue
+        if header_top is not None and w["top"] > header_top + 1 and word == "ASS":
+            footer_top = w["top"]
+            break
+    return (header_top, footer_top) if header_top is not None and footer_top is not None else None
+
+
+def _bd16_row_bounds(page, header_top: float, footer_top: float) -> List[float]:
+    """費用明細表格每一列之間的水平框線 top 座標 (由上而下排序)，當成
+    每一筆費用的真正列邊界 (見檔案開頭說明：不能用文字 top 值分組)。"""
+    return sorted({round(r["top"], 1) for r in page.rects
+                   if header_top - 10 <= r["top"] <= footer_top + 10
+                   and (r["x1"] - r["x0"]) > 400 and (r["bottom"] - r["top"]) < 2})
+
+
+def _bd16_items_from_words(page, seps: List[float]) -> List[Tuple[str, str]]:
+    """依框線切出的每一列，只取 Particulars 欄 (x0 76~293，排除序號欄
+    x0<76 跟 Remarks/Amount 欄 x0>=293) 當 Description，取最右邊 (x0>=493)
+    的數字當 Amount。同一列裡的文字依 (top, x0) 排序，換行的敘述才能照
+    原本的閱讀順序接起來。"""
+    if len(seps) < 2:
+        return []
+    words = [w for w in page.extract_words() if seps[0] - 1 <= w["top"] < seps[-1] + 1]
+    items: List[Tuple[str, str]] = []
+    for i in range(len(seps) - 1):
+        top0, top1 = seps[i], seps[i + 1]
+        row_words = sorted((w for w in words if top0 - 1 <= w["top"] < top1 - 1),
+                            key=lambda w: (round(w["top"], 1), w["x0"]))
+        particulars = [w["text"] for w in row_words if 76 <= w["x0"] < 293]
+        amt_tok = next((w["text"] for w in reversed(row_words) if w["x0"] >= 493), None)
+        desc = " ".join(particulars).strip()
+        if desc and amt_tok:
+            items.append((desc, amt_tok))
+    return items
+
+
+def _bd16_page_text(pdf_path: str) -> List[str]:
+    pages_text: List[str] = []
+    with pdfplumber.open(pdf_path) as pdf:
+        pages = limited_pages(pdf)
+        for page in pages:
+            main = page.extract_text() or ""
+            upper = main.upper()
+            if "FLORA & BROTHERS" not in upper or "C & F BILL" not in upper:
+                pages_text.append(main)
+                continue
+            bounds = _bd16_table_bounds(page)
+            if bounds is None:
+                pages_text.append(main)
+                continue
+            seps = _bd16_row_bounds(page, *bounds)
+            items = _bd16_items_from_words(page, seps)
+            lines = "\n".join(f"ITEM::{d}::{a}" for d, a in items)
+            pages_text.append(f"{main}\n[[ITEMS]]\n{lines}")
+    return pages_text
+
+
+def _bd16_extract_total(text: str) -> Optional[float]:
+    main_text = text.split("\n[[ITEMS]]\n", 1)[0]
+    m = _BD16_TOTAL_RE.search(main_text)
+    return _bd16_parse_amount(m.group(1)) if m else None
+
+
+def parse_bd16(text: str) -> Dict:
+    main_text, items_text = (text.split("\n[[ITEMS]]\n", 1) + [""])[:2]
+
+    job_m = _BD16_JOBNO_RE.search(main_text)
+    bill_date_m = _BD16_BILLDATE_RE.search(main_text)
+    account_m = _BD16_ACCOUNT_RE.search(main_text)
+    inv_m = _BD16_INVNO_RE.search(main_text)
+    bl_m = _BD16_BLNO_RE.search(main_text)
+    bldate_m = _BD16_BLDATE_RE.search(main_text)
+    delivery_m = _BD16_DELIVERY_RE.search(main_text)
+    vessel_m = _BD16_VESSEL_RE.search(main_text)
+    container_m = _BD16_CONTAINER_RE.search(main_text)
+    pkg_m = _BD16_PKG_RE.search(main_text)
+    cf_m = _BD16_CF_RE.search(main_text)
+
+    bl_no = _bd16_zero_na(bl_m.group(1)) if bl_m else None
+
+    header = {
+        "invoice_date": (_format_date_en(bill_date_m.group(1), bill_date_m.group(2), bill_date_m.group(3))
+                         if bill_date_m else NA),
+        "invoice_no": job_m.group(1) if job_m else NA,
+        "supplier": _BD16_SUPPLIER,
+        "consignee": account_m.group(1).strip() if account_m else NA,
+        "order_no": inv_m.group(1) if inv_m else NA,
+        "arrive_date": (_format_date_en(delivery_m.group(1), delivery_m.group(2), delivery_m.group(3))
+                        if delivery_m else NA),
+        # BL No 是空值 (AIR 件) 時，旁邊的 DT 不代表真正的裝船日，不能當 onboard_date
+        "onboard_date": (_format_date_en(bldate_m.group(1), bldate_m.group(2), bldate_m.group(3))
+                         if (bldate_m and bl_no) else NA),
+        "bl_no": bl_no or NA,
+        "mbl_no": NA,
+        "port_of_loading": NA,
+        "port_of_discharge": NA,
+        "volume": (f"{pkg_m.group(1)} , G.Weight: {pkg_m.group(2)} KGS." if pkg_m else NA),
+        "vessel": _bd16_zero_na(vessel_m.group(1).strip()) if vessel_m else NA,
+        "container_no": _bd16_zero_na(container_m.group(1)) if container_m else NA,
+        "shipper": NA,
+    }
+    for key in ("bl_no", "vessel", "container_no"):
+        if header[key] is None:
+            header[key] = NA
+
+    items: List[Dict] = []
+    for line in items_text.split("\n"):
+        if not line.startswith("ITEM::"):
+            continue
+        _, desc, amt = line.split("::", 2)
+        amount = _bd16_parse_amount(amt)
+        if desc and amount is not None:
+            items.append({"description": desc, "amount": amount, "vat": None})
+    if cf_m:
+        items.append({"description": "C&F Commission (Tk.)",
+                       "amount": _bd16_parse_amount(cf_m.group(1)), "vat": None})
+    if not items:
+        items = [{}]
+    return {"header": {}, "items": [{**header, **it} for it in items]}
+
+
+register_supplier(
+    "BD16_FLORA", _BD16_SUPPLIER, detect_bd16, parse_bd16,
+    multi_page=True, page_text=_bd16_page_text,
+    extract_total=_bd16_extract_total,
+)
