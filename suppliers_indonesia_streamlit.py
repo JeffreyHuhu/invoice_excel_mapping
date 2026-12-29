@@ -9136,9 +9136,12 @@ register_supplier(
 # = 該票 Total；全部票的 Total 加總 = 第 1 頁 Grand Total (IDR)。
 #
 # 使用者資料夾裡還有一種「幾乎沒有文字、只有條碼」的小檔案 (檔名帶月份，
-# 例如 "871759426 Ags2025.pdf")，疑似掃描封面或下載收據，不是正式發票內容，
-# 這次沒有可靠樣本佐證格式，不在這裡處理；遇到時會落在「未知供應商」，
-# 不影響其他已辨識的發票 (不要為了吃下這種檔案亂猜 regex)。
+# 例如 "871759426 Ags2025.pdf")，疑似掃描封面或下載收據。pdfplumber 原生
+# 讀不到文字，要靠 OCR 補，但這類掃描檔影像品質差，OCR 結果不穩定 (同一份
+# 檔案重跑 OCR，"Air Waybill Number"/"Discounts"/金額數字等關鍵字每次可能
+# 讀出不同的錯字或順序，驗證過會變)，regex 抓不穩是影像品質問題，不是規則
+# 寫錯，不要為了這種檔案反覆調整 regex。遇到這種模糊掃描檔，維持信心「低」
+# 讓人工覆核即可 (使用者 2026-12-29 確認)。
 def detect_fedex(text: str) -> bool:
     upper = text.upper()
     return "FEDEX EXPRESS INTERNATIONAL" in upper and "INVOICE" in upper
@@ -9151,7 +9154,10 @@ _FEDEX_SHIP_DATE_RE = re.compile(r"Ship Date\s+(\d{1,2})/(\d{1,2})/(\d{4})")
 _FEDEX_FREIGHT_RE = re.compile(r"Freight Charges\s+(-?[\d,]+)\s*$", re.MULTILINE)
 _FEDEX_DISCOUNT_RE = re.compile(r"Discounts\s+(.+?)\s*\(([\d,]+)\)\s*$", re.MULTILINE)
 _FEDEX_OTHER_RE = re.compile(r"Other Charges\s+(.+?)\s+(-?[\d,]+)\s*$", re.MULTILINE)
-_FEDEX_VAT_RE = re.compile(r"Indonesia VAT\s+(-?[\d,]+)\s*$", re.MULTILINE)
+#   部分月份版型在 "Indonesia VAT" 跟金額中間多插入稅率 "(1.1%)" (2026-12-29
+#   新增；857/858 開頭發票號的樣本可見)，用 (?:\([^)]*\))? 接住，不影響原本
+#   沒有稅率字樣的版型。
+_FEDEX_VAT_RE = re.compile(r"Indonesia VAT\s*(?:\([^)]*\))?\s*(-?[\d,]+)\s*$", re.MULTILINE)
 
 
 def _fedex_amount(s: Optional[str]) -> Optional[int]:

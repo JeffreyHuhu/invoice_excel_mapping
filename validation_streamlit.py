@@ -212,6 +212,9 @@ SUPPLIER_EXEMPTIONS: Dict[str, set] = {
     # chênh lệch giá cước của cont 40 và cont 20」調整列，CƯỚC VC TRONG TPHCM
     # 欄為 -446,040)
     "VINH_HUNG_LONG": {("amount", "AMOUNT_NEGATIVE")},
+    # FEDEX 的 "Discounts Base Discount" 本來就是折讓，parse_fedex() 固定把它
+    # 存成負數再跟 Freight/Other Charges 加總 (使用者 2026-12-29 確認)
+    "FEDEX": {("amount", "AMOUNT_NEGATIVE")},
 }
 
 # 供應商例外：帳單本身完全沒有總額/合計欄位可以勾稽金額，不當作「未勾稽」
