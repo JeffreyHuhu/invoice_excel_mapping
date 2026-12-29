@@ -9269,15 +9269,24 @@ register_supplier(
 # 擷取——好在它的版面沒有 "DESCRIPTION" 表頭，下面 _sinar_jaya_sheet()
 # 找不到表頭就會直接跳過，不用額外特別判斷分頁名稱。
 #
-# ⚠️ 2026 年度資料夾不是 Excel、改成 PDF (檔名 "001-GLOSTAR.pdf" 這類)，
-# 版面結構雖然相同，但抽樣發現部分檔案的文字層有系統性的 "I" 字元重複
-# 亂碼 (例如 "INDONESIA" 讀成 "IINDONESIIA"、"DESCRIPTION" 讀成
-# "DESCRIIPTIION")，不同檔案出現機率不一致，無法穩定分辨哪些需要還原、
-# 又不能直接把所有 "II" 都改回 "I" (會誤改羅馬數字月份 VII/VIII/XII 裡
-# 真正的連續 I)。這次先不處理 2026 年度 PDF，只做 2025 年度 Excel 帳單；
-# 2026 年度檔案會落在「未知供應商」，不影響其他已辨識的發票。
+# ⚠️ 2026 年度資料夾改成 PDF (檔名 "001-GLOSTAR.pdf" 這類)，是 SINAR JAYA
+# 開給 PT. GLOSTAR INDONESIA 的 KWITANSI (收款單)，版面跟 Excel 帳單完全
+# 不同 (見下面 "KWITANSI PDF" 區塊，2026-12-29 新增)。
+#
+# ⚠️ 字母 I 重複亂碼：這批 PDF 的文字層會把字母 I 印成 II (例如
+# "INDONESIA" 讀成 "IINDONESIIA"、"DESCRIPTION" 讀成 "DESCRIIPTIION"、
+# 發票編號 "SJM-GSI" 讀成 "SJM-GSII")，不同檔案出現機率不一致，不能直接
+# 把所有 "II" 都改回 "I" (會誤改羅馬數字月份 VII/VIII/XII 裡真正的連續
+# I)。因此：
+#   - 辨識 (detect) 用 "I 可以 1 或 2 個" 的 regex 接住兩種寫法。
+#   - 發票編號、品項代碼照抄 PDF 文字原文，不「修正」亂碼 (使用者 2026-
+#     12-29 確認：007 的正確答案就是 "007A/SJM-GSII/II/26"，保留重複的
+#     I)。
+_SINAR_JAYA_NAME_RE = re.compile(r"SI{1,2}NAR\s+JAYA\s+MAKMUR\s+ABADI{1,2}")
+
+
 def detect_sinar_jaya(text: str) -> bool:
-    return "SINAR JAYA MAKMUR ABADI" in text.upper()
+    return bool(_SINAR_JAYA_NAME_RE.search(text.upper()))
 
 
 _SINAR_JAYA_SJM_RE = re.compile(r"SJM[-\s]?[A-Z]+", re.IGNORECASE)
@@ -9466,10 +9475,88 @@ def _sinar_jaya_sheets(book) -> Tuple[List[Dict], List[Dict]]:
     return invoices, totals
 
 
+# ------------------------------------------------------------
+# KWITANSI PDF (2026 年度，開給 PT. GLOSTAR INDONESIA)
+# ------------------------------------------------------------
+# 表頭固定 3 行：
+#   1. "PT. GLOSTAR INDONESIA 006/SJM-GSI/I/'26"      → 發票編號 (年份前帶 ')
+#   2. "...地址..., 03-Feb-26"                         → 發票日期
+#   3. "...地址... E-JAN-067"                          → Order No. (逗號分隔
+#      多個也算同一個 Order No.，照抄不拆開)
+# 品項表格每一列："序號 代碼 Rp 金額"，代碼就是這一筆 kwitansi 的編號
+# (例如 "006A/SJM-GSI/I/26")，整張發票可能只有 1 筆 (無子序號) 或 A/B/C
+# 多筆。表格下方沒有序號、只有 "Rp 金額" 的那一列是總額，不轉成品項，
+# 只拿來勾稽 (extract_total)。沒有稅金 (VAT 一律 N/A)。
+_SINAR_JAYA_KWITANSI_HEADER_INV_RE = re.compile(r"(\d+/SJM-GSI{1,2}/[IVXL]+/)'(\d{2,4})")
+_SINAR_JAYA_KWITANSI_DATE_RE = re.compile(r",\s*(\d{1,2})-([A-Za-z]{3})-(\d{2,4})\b")
+_SINAR_JAYA_KWITANSI_ORDER_RE = re.compile(r"\b(E-[A-Z]{3}-[\d,]+)")
+_SINAR_JAYA_KWITANSI_ITEM_RE = re.compile(
+    # 代碼跟 "Rp" 中間偶爾多一個逗號 (文字層雜訊，例如 "012/SJM-GSI/IV/26, Rp ...")
+    r"^\d+\s+(\d+[A-Z]?/SJM-GSI{1,2}/[IVXL]+/\d{2,4}),?\s*Rp\s*([\d.,\s]+)$", re.MULTILINE)
+_SINAR_JAYA_KWITANSI_TOTAL_RE = re.compile(r"^Rp\s*([\d.,\s]+)$", re.MULTILINE)
+# ⚠️ 已知例外 (2026-12-29 實測 155 份只有這 1 份)：051-GLOSTAR.pdf 表頭的
+# 羅馬數字月份跟年份前的 "'" 被文字層拆錯位 ("050/SJM-GSI/II/I'26"，品項列
+# 本身是乾淨的 "050/SJM-GSI/III/26")。這跟其他檔案「I 單純重複」不同，是
+# 字元被搬到別的位置，沒有穩定規律可以還原，不要猜規則去接這種情況
+# (猜錯會把發票編號的羅馬數字猜成錯的月份，比維持「低」人工覆核更糟)。
+# 維持信心「低」，交給人工覆核。
+
+
+def _sinar_jaya_kwitansi_amount(raw: str) -> Optional[float]:
+    """印尼數字格式 ("." 千分位、"," 小數點)；文字層偶爾在數字中間多插入
+    一個空白 (例如 "1 .163.280,00")，先去掉所有空白再轉換。"""
+    s = re.sub(r"\s+", "", raw or "").rstrip(".,")
+    if not s:
+        return None
+    try:
+        return float(s.replace(".", "").replace(",", "."))
+    except ValueError:
+        return None
+
+
+def _sinar_jaya_kwitansi_parse(text: str) -> Dict:
+    inv_m = _SINAR_JAYA_KWITANSI_HEADER_INV_RE.search(text)
+    if not inv_m:
+        return {"header": {}, "items": [{}]}
+    invoice_no = inv_m.group(1) + inv_m.group(2)
+
+    invoice_date = None
+    date_m = _SINAR_JAYA_KWITANSI_DATE_RE.search(text)
+    if date_m:
+        day, month_abbr, year = date_m.groups()
+        if len(year) == 2:
+            year = "20" + year
+        invoice_date = _format_date_en_from_month_name(day, month_abbr, year)
+
+    order_no = None
+    order_m = _SINAR_JAYA_KWITANSI_ORDER_RE.search(text)
+    if order_m:
+        order_no = re.sub(r"\s+", "", order_m.group(1))
+
+    items = [{"description": f"KWITANSI {code}", "amount": amount, "vat": None}
+             for code, amount_raw in _SINAR_JAYA_KWITANSI_ITEM_RE.findall(text)
+             if (amount := _sinar_jaya_kwitansi_amount(amount_raw))]
+    if not items:
+        return {"header": {}, "items": [{}]}
+
+    header = {
+        "invoice_no": invoice_no, "supplier": "PT. SINAR JAYA MAKMUR ABADI",
+        "consignee": "PT. GLOSTAR INDONESIA", "invoice_date": invoice_date,
+        "order_no": order_no,
+    }
+    return {"header": header, "items": items}
+
+
+def _sinar_jaya_kwitansi_extract_total(text: str) -> Optional[float]:
+    m = _SINAR_JAYA_KWITANSI_TOTAL_RE.search(text)
+    return _sinar_jaya_kwitansi_amount(m.group(1)) if m else None
+
+
 register_supplier(
-    "SINAR_JAYA", "PT. SINAR JAYA MAKMUR ABADI", detect_sinar_jaya, None,
+    "SINAR_JAYA", "PT. SINAR JAYA MAKMUR ABADI", detect_sinar_jaya, _sinar_jaya_kwitansi_parse,
     sheet_parse=lambda book: _sinar_jaya_sheets(book)[0],
     sheet_totals=lambda book: _sinar_jaya_sheets(book)[1],
+    extract_total=_sinar_jaya_kwitansi_extract_total,
 )
 
 
