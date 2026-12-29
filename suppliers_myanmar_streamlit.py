@@ -1400,6 +1400,19 @@ _MM10_LABELS = [
     (re.compile(r"FCL\s+Driver\s+Allowance\s*-?\s*Exp", re.I), "FCL Driver Allowance - Exp"),
     (re.compile(r"FCL\s+Trucking\s+Logistics\s+Service\s*\(\s*Port\s*\)", re.I),
      "FCL Trucking Logistics Service (Port)"),
+    # Hutchison 代辦報關表格 (Form A/D/E/CO) 的申請服務費，SI 列 (見下方
+    # _MM10_SI_CANONICAL_DESCS 說明)。OCR 對這行雜訊很重，"A/D/E/CO" 這幾個
+    # 字母常被拆行加空格、斜線被讀成字母 "l"，甚至 "Application" 整個字被
+    # OCR 成 "Rpplication" (缺開頭 A)；不比對到 "Application" 字尾，只認
+    # "Form" 跟 "CO" 這兩個比較穩定的錨點 (2026-12-30 抽查發現)。
+    (re.compile(r"F\s?orm\s+A.{0,20}?CO\b", re.I), "Form A/D/E/CO Application"),
+    # 提貨卡 (Product Card) 申請服務費，跟 Form A/D/E/CO Application 同性質，
+    # 也是 SI 列；"Official Payment for Product Card" 才是代墊的政府規費
+    # (DN)，兩者名稱雖像但不同列 (2026-12-30 抽查發現)。
+    (re.compile(r"Product\s+Card\s+Application\s+Service\s+Fees\s*-?\s*Exp(?:ort)?", re.I),
+     "Product Card Application Service Fees-Exp"),
+    (re.compile(r"Product\s+Card\s+Application\s+Service\s+Fees\s*-?\s*Imp(?:ort)?", re.I),
+     "Product Card Application Service Fees-Imp"),
     (re.compile(r"MACCS\s+F[eé]+es", re.I), "MACCS Fees"),
     (re.compile(r"Documents\s+Copying\s+Charges", re.I), "Documents Copying Charges"),
     (re.compile(r"Customs\s+Secu\s*rity\s+Charges", re.I), "Customs Security Charges"),
@@ -1416,12 +1429,16 @@ _MM10_NON_ITEM_RE = re.compile(r"^(Total|Grand\s+Total|Sub\s*Total|Amount\s+Due)
 
 # 哪些標準費用名稱固定屬於 SI (Hutchison 自己收的服務費，Qty=1/單價=金額，
 # 要加 5% 稅)：Logistics Service Fees、Document Handling Fees、Customs
-# Brokerage Fees (Sea/Air)、FCL Trucking 系列。其餘 (MACCS Fees、Documents
-# Copying Charges 等代墊款) 固定屬於 DN。判斷依據是「費用名稱本身」，不是
-# OCR 讀到幾個金額：掃描檔常常漏讀 SI 列裡重複的單價那一欄 (只剩 1 個金額)，
-# 用「金額數量/是否相等」當唯一依據會把這些 SI 費用誤判成 DN (使用者
-# 2026-12-29 抽查 MM10-辨識等級(低) 387 份，約 70+ 份有這個問題：SI 費用被
-# 歸進 DN，兩邊的金額勾稽都對不上，但兩邊加總剛好等於正確的 SI+DN 合計)。
+# Brokerage Fees (Sea/Air)、FCL Trucking 系列、Form A/D/E/CO Application、
+# Product Card Application Service Fees。其餘 (MACCS Fees、Documents
+# Copying Charges 等代墊款，以及任何「Official Payment for ...」字樣的列)
+# 固定屬於 DN。判斷依據是「費用名稱本身」，不是 OCR 讀到幾個金額：掃描檔
+# 常常漏讀 SI 列裡重複的單價那一欄 (只剩 1 個金額)，用「金額數量/是否相等」
+# 當唯一依據會把這些 SI 費用誤判成 DN (使用者 2026-12-29 抽查
+# MM10-辨識等級(低) 387 份，約 70+ 份有這個問題：SI 費用被歸進 DN，兩邊的
+# 金額勾稽都對不上，但兩邊加總剛好等於正確的 SI+DN 合計；2026-12-30 重轉
+# 306 份後，再發現 Form A/D/E/CO Application 與 Product Card Application
+# Service Fees 這兩種費用也有同樣的問題，約 30 份同類帳單)。
 _MM10_SI_CANONICAL_DESCS = frozenset({
     "Logistics Service Fees-Imp",
     "Logistics Service Fees-Exp",
@@ -1431,6 +1448,9 @@ _MM10_SI_CANONICAL_DESCS = frozenset({
     "FCL Trucking Port - Exp",
     "FCL Driver Allowance - Exp",
     "FCL Trucking Logistics Service (Port)",
+    "Form A/D/E/CO Application",
+    "Product Card Application Service Fees-Exp",
+    "Product Card Application Service Fees-Imp",
 })
 
 
