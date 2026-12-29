@@ -1704,8 +1704,12 @@ _BD11_HBL_RE = re.compile(r"HOUSE\s*B\s*/?\s*L\s*NO\.?[:|\s]*\s*(\S+)", re.IGNOR
 _BD11_VESSEL_RE = re.compile(r"VESSEL\s*/\s*VOY\s+(.+)", re.IGNORECASE)
 _BD11_CNTR_LINE_RE = re.compile(r"CNTR\.?\s*NO\.?\s*:\s*(.+)", re.IGNORECASE)
 _BD11_CNTR_ITEM_RE = re.compile(r"([A-Z]{4}\d{6,7})\s*/\s*(\d+')")
+# 品項列是影像 OCR，UNIT RATE 欄位偶爾辨識錯誤 (例如整欄變成 "&")，
+# 所以 UNIT RATE 用 \S+ 寬鬆比對，只要求 QTY/AMOUNT 兩欄是數字。
+# AMOUNT 可能是負數 (例如 IGM REVISE FEE)，OCR 有時把負號跟數字中間多插一個空白
+# (例如 "- 180.00")，所以負號跟數字間的空白也要容許。
 _BD11_ITEM_RE = re.compile(
-    r"^(.+?)\s+[\d,]+\.\d{2}\s+[\d,]+\.\d{2}\s+([\d,]+\.\d{2})\s*$")
+    r"^(.+?)\s+\S+\s+[\d,]+\.\d{2}\s+(-?\s?[\d,]+\.\d{2})\s*$")
 _BD11_TOTAL_RE = re.compile(r"TOTAL\s*AMOUNT.*?([\d,]+\.\d{2})\s*$", re.IGNORECASE | re.MULTILINE)
 
 
@@ -1771,7 +1775,7 @@ def parse_bd11(text: str) -> Dict:
             continue
         desc = re.sub(r"\s+", " ", m.group(1)).strip()
         try:
-            amount = float(m.group(2).replace(",", ""))
+            amount = float(re.sub(r"[,\s]", "", m.group(2)))
         except ValueError:
             continue
         items.append({"description": desc, "amount": amount, "vat": None})
