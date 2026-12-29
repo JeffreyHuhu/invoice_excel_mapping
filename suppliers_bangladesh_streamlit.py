@@ -1447,7 +1447,13 @@ def _bd10a_consignee(page) -> Optional[str]:
 
 def _bd10a_items(page) -> List[Tuple[str, str]]:
     """品項表：PARTICULARS (x0 100~450) 跟 TAKA 金額 (x0>=450) 分欄取字；
-    金額偶爾被拆成 2 個字 (例如 "1"+"25.00")，依 x0 排序後直接相接。"""
+    金額偶爾被拆成 2 個字 (例如 "1"+"25.00")，依 x0 排序後直接相接。依上下
+    相鄰字垂直間距 (>5pt) 分段成一列列。
+    少數品項說明文字太長會換成下一行 (例如 "10 ... 1,000.00" 的序號/金額
+    印在第一行、完整說明 "Commission On Invoice Value...0.08%" 另起一行且
+    往下偏移超過 5pt)：這一列會被拆成「有金額沒說明」+「有說明沒金額」兩個
+    殘缺列，要往後併成一列才不會把金額漏算 (2026-12-29 使用者回報 BD10
+    TOTAL_NET_MISMATCH 差額剛好 1,000)。"""
     words = page.extract_words()
     header_top = None
     footer_top = None
@@ -1471,22 +1477,35 @@ def _bd10a_items(page) -> List[Tuple[str, str]]:
         prev_top = w["top"]
     if cur:
         rows.append(cur)
-    items: List[Tuple[str, str]] = []
+    parsed: List[Tuple[str, str]] = []
     for row in rows:
         desc_words = sorted((w for w in row if 100 <= w["x0"] < 450), key=lambda w: w["x0"])
         amt_words = sorted((w for w in row if w["x0"] >= 450), key=lambda w: w["x0"])
         desc = " ".join(w["text"] for w in desc_words).strip()
         amt_text = "".join(w["text"] for w in amt_words).strip()
-        if not desc or not amt_text:
-            continue
-        items.append((desc, amt_text))
+        parsed.append((desc, amt_text))
+    items: List[Tuple[str, str]] = []
+    i = 0
+    while i < len(parsed):
+        desc, amt_text = parsed[i]
+        if not desc and amt_text and i + 1 < len(parsed):
+            next_desc, next_amt = parsed[i + 1]
+            if next_desc and not next_amt:
+                items.append((next_desc, amt_text))
+                i += 2
+                continue
+        if desc and amt_text:
+            items.append((desc, amt_text))
+        i += 1
     return items
 
 
 def _bd10_parse_amount(raw: Optional[str]) -> Optional[float]:
     if not raw:
         return None
-    raw = raw.strip().replace(",", "")
+    # 數字中間偶爾被拆開多一個空格 (見 _BD10A_TOTAL_RE 說明)，連同千分位
+    # 逗號一起去掉再轉浮點數。
+    raw = raw.strip().replace(",", "").replace(" ", "").replace("\t", "")
     if not raw or raw == "-":
         return None
     try:
@@ -1499,8 +1518,29 @@ def _bd10_parse_amount(raw: Optional[str]) -> Optional[float]:
 _BD10B_ITEM_LINE_RE = re.compile(r"^(\d{1,2})\s+(.+?)\s+([\d,]+\.\d{2})\s*$")
 
 
+def _bd10_undouble(line: str) -> str:
+    """少數品項列整行每個字元都重複印兩次 (粗體字重疊造成，例如
+    "11 AAllll ccoonnssoolliiddaatteedd...11550000..0000" 其實是
+    "1 All consolidated...1500.00")，只有空白不會被重複。把每一對相鄰且
+    相同、不是空白的字元收成一個，其餘字元照原樣保留。"""
+    out: List[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if i + 1 < n and line[i] == line[i + 1] and line[i] != " ":
+            out.append(line[i])
+            i += 2
+        else:
+            out.append(line[i])
+            i += 1
+    return "".join(out)
+
+
 def _bd10b_items(text: str) -> List[Tuple[str, float]]:
-    """格式 B 品項表：從「Clearing Port」下一行開始，到「BDT」合計行結束。"""
+    """格式 B 品項表：從「Clearing Port」下一行開始，到「BDT」合計行結束。
+    少數品項列整行字元重複 (見 _bd10_undouble())，正常規則比對不到時，
+    試著「去重複」後再比對一次，不要整筆漏算 (2026-12-29 使用者回報 BD10
+    TOTAL_NET_MISMATCH，查出重複字元的品項列被整列跳過)。"""
     items: List[Tuple[str, float]] = []
     in_table = False
     for line in text.split("\n"):
@@ -1513,6 +1553,8 @@ def _bd10b_items(text: str) -> List[Tuple[str, float]]:
         if stripped.upper().startswith("BDT") or "In Word" in stripped:
             break
         m = _BD10B_ITEM_LINE_RE.match(stripped)
+        if not m:
+            m = _BD10B_ITEM_LINE_RE.match(_bd10_undouble(stripped))
         if not m:
             continue
         desc = re.sub(r"\s+", " ", m.group(2)).strip()
@@ -1547,14 +1589,47 @@ def detect_bd10(text: str) -> bool:
 _BD10A_BILLNO_RE = re.compile(r"BILL\s*NO\s*:\s*(\S+)", re.IGNORECASE)
 _BD10A_BILLDT_RE = re.compile(r"BILL\s*DT\s*:\s*(\d{1,2})\.(\d{1,2})\.(\d{2,4})", re.IGNORECASE)
 _BD10A_QTY_RE = re.compile(r"QTY\s*:\s*(\d+)\s*(\S+)\s+WEIGHT\s+([\d.]+)", re.IGNORECASE)
-_BD10A_TOTAL_RE = re.compile(r"TOTAL\s+AMOUNT\s+([\d,]+\.\d{2})", re.IGNORECASE)
+# 數字偶爾會被拆成兩個字、中間多一個空格 (例如 "6 ,925.00" 其實是
+# "6,925.00"，跟品項金額同一種擷取artifact，見 _bd10a_items() 說明)；
+# 總額這一行是從整頁 extract_text() 抓的純文字，不是逐字分欄組回來的，
+# 數字中間要多容許一個空格 (2026-12-29 使用者回報 BD10 NO_TOTAL_AUDIT，
+# 查出帳單本身的 "TOTAL AMOUNT" 數字被拆開，regex 抓不到)。
+_BD10A_TOTAL_RE = re.compile(r"TOTAL\s+AMOUNT\s+([\d][\d,\t ]*\.\d{2})", re.IGNORECASE)
 
 _BD10B_BILLNO_RE = re.compile(r"Bill\s*No\.?\s*(.+)", re.IGNORECASE)
+# 少數帳單沒有「Bill No.」標籤，代碼直接印在地址下一行 (例如
+# "ARX/BDP/IMP 2296 /2026"、"ARX/BDP/IMP2300 /2026"、"ARX/BDP/IMP2301 2026")，
+# 整行只有代碼本身時當備援 (見 _bd10b_find_billno())。代碼跟數字中間、數字
+# 跟年份中間可能有空格、也可能完全沒有分隔 (斜線偶爾擷取不到)，同一份
+# 月結單裡好幾種都會出現，分隔符號都設成選用；年份獨立成一組，没有斜線時
+# 重組結果要自己補上，不然代碼跟年份會黏成一串數字 (例如 "2301"+"2026"
+# 變成 "23012026"，看不出年份從哪裡斷開)。
+_BD10B_BARE_BILLNO_RE = re.compile(
+    r"^\s*([A-Z]{2,6}(?:/[A-Z]{2,6}){0,3}[/\s]*\d{2,})\s*/?\s*(\d{4})\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
 # 表頭「Date:19.05.2026」有些頁面會跟旁邊文字重疊，day 的十位數被擠到冒號
 # 前面變成「Date1:9.05.2026」(見 BD10 格式 B)；先試乾淨版，抓不到再試
 # 「Date」後面緊接 1 碼數字、冒號、再 1 碼數字」的重疊版，day 取兩碼相接。
 _BD10B_DATE_RE = re.compile(r"Date\s*:\s*(\d{1,2})\.(\d{1,2})\.(\d{2,4})", re.IGNORECASE)
 _BD10B_DATE_SPLIT_RE = re.compile(r"Date(\d)\s*:\s*(\d)\.(\d{1,2})\.(\d{2,4})", re.IGNORECASE)
+
+
+def _bd10b_find_billno(text: str) -> Optional[str]:
+    """格式 B 的 Bill No：大部分帳單有「Bill No.」標籤 (_BD10B_BILLNO_RE)；
+    少數帳單沒有標籤，代碼直接印在地址下一行 (_BD10B_BARE_BILLNO_RE 備援，
+    2026-12-29 樣本 "ARX/BDP/IMP 2296 /2026")。兩種帳單原文的代碼中間都夾著
+    空白 (例如 "AR/XIN/IMP/ 2002600650890 /2026")，這裡去掉空白是給『擷取
+    結果』用的乾淨版本；金額稽核要配對『帳單原文』時不能用這個乾淨版本比對
+    (見 _bd10_extract_total() 改成直接在同一頁裡配對，不再逐字比對原文)。"""
+    m = _BD10B_BILLNO_RE.search(text)
+    if m:
+        return re.sub(r"\s+", "", m.group(1).strip())
+    m = _BD10B_BARE_BILLNO_RE.search(text)
+    if m:
+        code = re.sub(r"\s+", "", m.group(1).strip())
+        return f"{code}/{m.group(2)}"
+    return None
 
 
 def _bd10b_find_date(text: str) -> Optional[Tuple[str, str, str]]:
@@ -1576,13 +1651,31 @@ _BD10B_SS_RE = re.compile(r"S\s*/\s*S\s*:\s*(.+)", re.IGNORECASE)
 _BD10B_TOTAL_RE = re.compile(r"^\s*BDT\s+([\d,]+\.\d{2})\s*$", re.IGNORECASE | re.MULTILINE)
 
 
-def _bd10_extract_total(text: str) -> Optional[float]:
-    m = _BD10A_TOTAL_RE.search(text)
-    if m:
-        return _bd10_parse_amount(m.group(1))
-    m = _BD10B_TOTAL_RE.search(text)
-    if m:
-        return _bd10_parse_amount(m.group(1))
+def _bd10_extract_total(text: str) -> Optional[Dict[str, float]]:
+    """回傳 {這一頁的 Bill No: 未稅總額}，不是單純一個數字。原因：BD10
+    一份 PDF 常附一張彙總頁/送件函 (列出整批所有 Bill No 和金額)，這種頁面
+    同樣會被 _BD10A_TOTAL_RE／_BD10B_TOTAL_RE 配對到總額；而且格式 A 的
+    Bill No 常是 "01"、"05" 這種極短代碼，格式 B 的代碼中間常夾著空白
+    (擷取結果已去掉空白，原文沒去掉)。金額稽核原本靠『這個數字所在的頁面
+    文字裡有沒有出現某張發票的發票號碼』猜總額屬於哪一張 (見
+    extract_utils_streamlit.py 的 _assign())，這兩種情況都會讓彙總頁的
+    整批總額、或隔壁帳單的總額被猜到錯的發票上 (2026-12-29 使用者回報
+    BD10 多筆 TOTAL_NET_MISMATCH / NO_TOTAL_AUDIT)。改成直接在『同一頁』
+    裡把 Bill No 和總額配成一對回傳，_assign() 看到字典就直接照 key 歸位，
+    不用再靠文字猜，彙總頁因為抓不到 Bill No 也就自動被排除。"""
+    billno_m = _BD10A_BILLNO_RE.search(text)
+    total_m = _BD10A_TOTAL_RE.search(text)
+    if billno_m and total_m:
+        amount = _bd10_parse_amount(total_m.group(1))
+        if amount is not None:
+            return {billno_m.group(1): amount}
+        return None
+    inv_no = _bd10b_find_billno(text)
+    total_m = _BD10B_TOTAL_RE.search(text)
+    if inv_no and total_m:
+        amount = _bd10_parse_amount(total_m.group(1))
+        if amount is not None:
+            return {inv_no: amount}
     return None
 
 
@@ -1621,7 +1714,7 @@ def parse_bd10(text: str) -> Dict:
             items = [{}]
         return {"header": {}, "items": [{**header, **it} for it in items]}
 
-    billno_m = _BD10B_BILLNO_RE.search(text)
+    inv_no_b = _bd10b_find_billno(text)
     date_parts = _bd10b_find_date(text)
     cnee_m = _BD10B_CONSIGNEE_RE.search(text)
     orderno_m = _BD10B_ORDERNO_RE.search(text)
@@ -1633,7 +1726,7 @@ def parse_bd10(text: str) -> Dict:
     header = {
         "invoice_date": (_format_date_en(date_parts[0], date_parts[1], date_parts[2])
                          if date_parts else NA),
-        "invoice_no": (re.sub(r"\s+", "", billno_m.group(1).strip()) if billno_m else NA),
+        "invoice_no": inv_no_b or NA,
         "supplier": _BD10_SUPPLIER,
         "consignee": cnee_m.group(1).strip() if cnee_m else NA,
         "order_no": orderno_m.group(1).strip() if orderno_m else NA,
