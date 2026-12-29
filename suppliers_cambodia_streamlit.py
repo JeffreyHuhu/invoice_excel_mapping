@@ -360,14 +360,37 @@ register_supplier(
 
 
 # ===========================================================================
-# 供應商 KH04：DHL Express (Cambodia) Ltd（柬埔寨排名第 4 家，2026-12-25）
+# 供應商 KH04：DHL Express (Cambodia) Ltd（柬埔寨排名第 4 家，2026-12-25；
+# 2026-12-29 改成逐頁多張發票合併擷取，原因見下）
 # ===========================================================================
 #
-# 同一家公司有兩種版面，分成兩個供應商代號，不可混在一起 (使用者指定)：
-#   - KH04      ：代墊款單 (KH Tax Invoice Number COT 開頭)，幣別 KHR。
-#   - KH04_USD  ：TAX INVOICE (INVOICE NO. PNHT 開頭)，幣別 USD。
+# 同一家公司有兩種版面，幣別不同：
+#   - 代墊款單 (KH Tax Invoice Number COT 開頭)，幣別 KHR。
+#   - TAX INVOICE (INVOICE NO. PNHT 開頭)，幣別 USD。
 # 兩種版面都是高棉文＋英文並列，高棉文字型缺字會變成亂碼 (pdfplumber 讀出
 # (cid:NN))，只取英文標籤/數值。
+#
+# 2026-12-29 使用者抽查 Apr/Jun/Oct 樣本查出：每月帳單其實是一整批各自獨立
+# 的發票裝訂成一份 PDF，一頁一張，兩種版面混在同一份檔案裡 (COT 跟 PNHT 發票
+# 交錯出現)。原本分成 "KH04"/"KH04_USD" 兩個供應商代號、各自整份文字下
+# regex，造成：
+#   1. detect_supplier() 只能判一種版面給整份檔案 (註冊順序先比對到的版面
+#      贏，檔案裡只要有任何一頁是那種版面就整份判定)，另一種版面的發票
+#      全部完全沒被擷取 (不是金額算錯，是整張發票憑空消失)。
+#   2. 判成同一版面的好幾張發票，全部文字一起下 regex，好幾張發票的費用
+#      明細被誤併成一張，金額跟第一張發票自己的小計對不起來 (查核顯示
+#      「低」的原因)。
+# 改成 multi_page_pdf=True：逐頁各自判斷是哪種版面、各自擷取成一張獨立發票
+# (parse_kh04() 按頁面內容分派到 _parse_kh04_cot()/_parse_kh04_usd())，同一張
+# 發票內容跨兩個實體頁時 (PNHT 少數發票費用明細較多，第 2 頁只印匯款帳戶/
+# 實付金額，沒有新的費用列) 靠 invoice_no 自動合併 (_group_rows_by_invoice()
+# /multi_page_pdf 既有機制)，不用另外處理。只用一個供應商代號 "KH04"，不要
+# 再分 "KH04_USD"。
+#
+# ⚠️ 兩種版面的 supplier 文字不同："DHL Express (Cambodia) Ltd" (COT) /
+# "DHL Express ( Cambodia) Ltd." (PNHT，括號前多一個空白、結尾多一個句點)。
+# expense_dashboard.expense_normalize.SUPPLIER_CURRENCY 就是靠這個文字差異
+# 分辨 KHR/USD，兩邊 parse 各自維持自己原本的 supplier 字串，不要改成一樣。
 
 def _kh04_num(value: Optional[str]):
     if not value:
@@ -401,11 +424,11 @@ _KH04_GRAND_TOTAL_RE = re.compile(
     r"Grand Total Amount\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})")
 
 
-def detect_kh04(text: str) -> bool:
+def _detect_kh04_cot(text: str) -> bool:
     return "KH Tax Invoice Number" in text and "TAX INVOICE" in text.upper()
 
 
-def parse_kh04(text: str) -> Dict:
+def _parse_kh04_cot(text: str) -> Dict:
     no_m = _KH04_INV_NO_RE.search(text)
     date_m = _KH04_DATE_RE.search(text)
     supplier_m = _KH04_SUPPLIER_RE.search(text)
@@ -449,24 +472,18 @@ def _kh04_totals(text: str, which: str):
     return _kh04_num(m.group(1) if which == "net" else m.group(3))
 
 
-register_supplier(
-    "KH04", "DHL Express (Cambodia) Ltd",
-    detect_kh04, parse_kh04,
-    extract_total=lambda t: _kh04_totals(t, "net"),
-    extract_grand_total=lambda t: _kh04_totals(t, "gross"),
-)
-
-
 # ---------------------------------------------------------------------------
-# KH04_USD：TAX INVOICE，INVOICE NO. PNHT 開頭，USD
+# PNHT (USD)：TAX INVOICE，INVOICE NO. PNHT 開頭，USD
 # ---------------------------------------------------------------------------
 #
-# 一張發票可能跨好幾個物理頁 (同一張發票的頁首重複印一次)，每頁的文字會
-# 先合併成一份文字再傳進來，所以不用額外處理分頁。
+# 少數發票費用明細較多，跨兩個實體頁：第 1 頁印費用列+小計+VAT+TOTAL，
+# 第 2 頁只重印匯款帳戶／實付金額，沒有新的費用列。這裡只擷取「這一頁」看
+# 得到的費用列；跨頁合併靠 invoice_no 相同，由 multi_page_pdf 既有機制
+# (_group_rows_by_invoice()) 自動做，不在這裡處理。
 # 每一票以 "DATE HAWB NO PCS WEIGHT" 那一列 (dd/mm 日期開頭) 起頭，接著是
 # 0 到多筆附加費 (DEMAND SURCHARGE/FUEL SURCHARGE/OVERSIZE PIECE…)，直到
-# 下一票開始，或是遇到全發票只印一次的合計 VAT 列為止。SUB-TOTAL 列 (每票
-# 或每個出貨地分組各印一次) 不算費用列，略過。
+# 下一票開始，或是這一頁自己的合計 VAT 列為止。SUB-TOTAL 列 (每票或每個
+# 出貨地分組各印一次) 不算費用列，略過。
 
 _KH04USD_INVOICE_NO_RE = re.compile(r"INVOICE NO\.\s*(PNHT\S+)")
 _KH04USD_DATE_RE = re.compile(r"\bDATE\s+(\d{1,2})/(\d{1,2})/(\d{4})\b")
@@ -477,6 +494,13 @@ _KH04USD_CONSIGNEE_RE = re.compile(r"CONTACT PERSON\s*\n([A-Z0-9][A-Z0-9 .,()&'\
 _KH04USD_TICKET_RE = re.compile(
     r"^(\d{1,2}/\d{1,2})\s+(\S+)\s+\d+\s+([\d.]+)([A-Z])\s+([\d.,]+)\s+([\d.,]+)\s*$",
     re.MULTILINE)
+# 清關代墊 (DUTIES & TAXES) 票：起頭只有日期+HAWB，沒有件數/重量/本身金額
+# (本身沒有 REG CHARGE，費用全部是後面逐筆列出的 IMPORT EXPORT DUTIES/
+# IMPORT EXPORT TAXES/MERCHANDISE PROCESS/DUTY TAX PAID，見下面的
+# _KH04USD_CHARGE_RE)，例如 "02/02 5537590542" (2026-12-29 查出，9/11 個月
+# 都有，不是個案)。一定要整行只有這兩個欄位才算 ($ 結尾)，跟一般票 (後面
+# 還有件數/重量/金額) 不會混淆。
+_KH04USD_DUTY_TICKET_RE = re.compile(r"^(\d{1,2}/\d{1,2})\s+(\S+)\s*$", re.MULTILINE)
 # 全發票合計的 VAT 列 (只印一次，在所有票跟 SUB-TOTAL 之後)："VAT 14.17 14.17"。
 _KH04USD_VAT_RE = re.compile(r"VAT\s+([\d.,]+)\s+([\d.,]+)\s*$", re.MULTILINE)
 _KH04USD_PROD_RE = re.compile(r"PROD:\s*([^\n]+?)\s*$", re.MULTILINE)
@@ -484,18 +508,45 @@ _KH04USD_ORIGIN_RE = re.compile(
     r"ORIGIN:\s*([^\n]+?)\s+\S+\s*DESTINATION:\s*([^\n]+?)\s*$", re.MULTILINE)
 _KH04USD_SENDER_RE = re.compile(r"Sender:\s*([^\n]+?)\s+\S*Receiver:", re.MULTILINE)
 # 附加費列 (例如 "DEMAND SURCHARGE 0.46 0.46")。名稱前面常接著高棉文殘字
-# (不含空白、不會被這個 pattern 吃到)，名稱本身以 SURCHARGE/PIECE/FEE 結尾。
+# (不含空白、不會被這個 pattern 吃到)。名稱本身一定以 SURCHARGE/PIECE/FEE/
+# RISK/DECLARATION/DUTIES/TAXES/PROCESS/PAID 其中一個字結尾 (2026-12-29
+# 查出：Jan/Apr/Jun/Mar 樣本各有一筆 "ELEVATED RISK"/"EXPORT DECLARATION"/
+# "NON-CONVEYABLE PIECE" 沒被抓到，補上這些字尾、名稱允許連字號 "-"；
+# "NON-CONVEYABLE PIECE - 23.50 23.50" 名稱後面還多一個單獨的 "-"，也要
+# 容許。另外 DUTIES & TAXES 清關代墊票 [見 _KH04USD_DUTY_TICKET_RE] 的費用
+# 常見 "IMPORT EXPORT DUTIES"/"IMPORT EXPORT TAXES"/"MERCHANDISE PROCESS"/
+# "DUTY TAX PAID"/"BONDED STORAGE"/"REGULATORY CHARGES" 這幾種，所以補上
+# DUTIES/TAXES/PROCESS/PAID/STORAGE/CHARGES)。不要把字尾限制拿掉改成任意
+# 名稱：一般票頭列的重量單位字母 (例如 "0.5V") 後面接的就是這張票本身的
+# 金額，沒有字尾限制會被誤判成一筆費用，金額變成算兩次。
 _KH04USD_CHARGE_RE = re.compile(
-    r"([A-Z][A-Za-z ]*?(?:SURCHARGE|PIECE|FEE))\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})\s*$",
+    r"([A-Z][A-Za-z \-]*?(?:SURCHARGE|PIECE|FEE|RISK|DECLARATION|DUTIES|TAXES"
+    r"|PROCESS|PAID|STORAGE|CHARGES))"
+    r"\s*-?\s*([\d,]+\.\d{2})\s+([\d,]+\.\d{2})\s*$",
     re.MULTILINE)
 # 全發票合計列 "TOTAL 10 5.0 708.25 14.17 722.42"：件數 重量 未稅 VAT 含稅。
 _KH04USD_TOTAL_RE = re.compile(
     r"TOTAL\s+\d+\s+[\d.]+\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})\s*$",
     re.MULTILINE)
+# DUTIES & TAXES 清關代墊票沒有件數/重量，合計列只有 3 個金額："TOTAL
+# 247.60 4.00 251.60"：未稅 VAT 含稅 (2026-12-29 查出)。
+_KH04USD_TOTAL_SIMPLE_RE = re.compile(
+    r"\bTOTAL\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})\s*$",
+    re.MULTILINE)
 
 
-def detect_kh04_usd(text: str) -> bool:
-    return "TAX INVOICE" in text.upper() and bool(_KH04USD_INVOICE_NO_RE.search(text))
+def _detect_kh04_usd(text: str) -> bool:
+    """這一頁要是 TAX INVOICE + INVOICE NO. PNHT，而且有票列或這一頁自己的
+    VAT 合計列才算 (純匯款帳戶的續頁兩者都沒有，不算，避免 parse 擷取不到
+    任何費用列時，expand_to_rows() 的保底機制生出一筆發票號碼是 N/A 的空白
+    列；2026-12-29 查出)。這一頁沒有新資訊時被跳過，不影響金額稽核——稽核
+    是對『每一頁』都試著抓合計 (不看這裡的判斷)，續頁本身有合計列時一樣
+    抓得到，見 extract_utils_streamlit.audit_invoice_totals() 的 multi_page_pdf
+    分支說明。"""
+    if not ("TAX INVOICE" in text.upper() and _KH04USD_INVOICE_NO_RE.search(text)):
+        return False
+    return bool(_KH04USD_TICKET_RE.search(text) or _KH04USD_DUTY_TICKET_RE.search(text)
+                or _KH04USD_VAT_RE.search(text))
 
 
 def _kh04_usd_clean_sender(raw: str) -> str:
@@ -518,7 +569,7 @@ def _kh04_usd_onboard_date(day, month, invoice_month, invoice_year):
     return _format_date_en(day, month, year)
 
 
-def parse_kh04_usd(text: str) -> Dict:
+def _parse_kh04_usd(text: str) -> Dict:
     no_m = _KH04USD_INVOICE_NO_RE.search(text)
     date_m = _KH04USD_DATE_RE.search(text)
     supplier_m = _KH04USD_SUPPLIER_RE.search(text)
@@ -538,17 +589,31 @@ def parse_kh04_usd(text: str) -> Dict:
         "container_no": "N/A",
     }
 
-    vat_matches = list(_KH04USD_VAT_RE.finditer(text))
-    vat_m = vat_matches[-1] if vat_matches else None
+    # 這一頁自己的 VAT 合計列 (有就代表這一頁是這張發票的小結頁)；續頁沒有
+    # 這一列，只擷取這一頁看得到的費用列，不補 VAT 項目 (見下方 if vat_m)。
+    vat_m = _KH04USD_VAT_RE.search(text)
     tickets_text = text[:vat_m.start()] if vat_m else text
 
-    ticket_matches = list(_KH04USD_TICKET_RE.finditer(tickets_text))
-    bounds = [m.start() for m in ticket_matches] + [len(tickets_text)]
+    # 兩種票起頭混在一起比對，依出現位置排序定界，"duty" (清關代墊，見
+    # _KH04USD_DUTY_TICKET_RE) 票本身沒有金額，不產生 "(Regular Charge)" 列，
+    # 費用全部來自後面逐筆的 _KH04USD_CHARGE_RE。
+    ticket_events = (
+        [(m.start(), "freight", m) for m in _KH04USD_TICKET_RE.finditer(tickets_text)]
+        + [(m.start(), "duty", m) for m in _KH04USD_DUTY_TICKET_RE.finditer(tickets_text)]
+    )
+    ticket_events.sort(key=lambda e: e[0])
+    bounds = [e[0] for e in ticket_events] + [len(tickets_text)]
 
     rows: List[Dict] = []
-    for i, m in enumerate(ticket_matches):
+    for i, (_start, kind, m) in enumerate(ticket_events):
         body = tickets_text[bounds[i]:bounds[i + 1]]
-        date_part, hawb_no, weight_num, weight_letter, _amt1, net_charge = m.groups()
+        if kind == "freight":
+            date_part, hawb_no, weight_num, weight_letter, _amt1, net_charge = m.groups()
+            volume = f"{weight_num} KG ({weight_letter})"
+        else:
+            date_part, hawb_no = m.groups()
+            net_charge = None
+            volume = "N/A"
         day, month = date_part.split("/")
         onboard_date = _kh04_usd_onboard_date(day, month, invoice_month, invoice_year)
         prod_m = _KH04USD_PROD_RE.search(body)
@@ -561,12 +626,13 @@ def parse_kh04_usd(text: str) -> Dict:
             "onboard_date": onboard_date,
             "port_of_loading": origin_m.group(1).strip() if origin_m else None,
             "port_of_discharge": origin_m.group(2).strip() if origin_m else None,
-            "volume": f"{weight_num} KG ({weight_letter})",
+            "volume": volume,
             "shipper": _kh04_usd_clean_sender(sender_m.group(1)) if sender_m else None,
         }
         prod_desc = prod_m.group(1).strip() if prod_m else "PROD"
-        rows.append({**ticket, "description": f"{prod_desc} (Regular Charge)",
-                      "amount": _kh04_num(net_charge), "vat": "N/A"})
+        if kind == "freight":
+            rows.append({**ticket, "description": f"{prod_desc} (Regular Charge)",
+                          "amount": _kh04_num(net_charge), "vat": "N/A"})
         for charge_m in _KH04USD_CHARGE_RE.finditer(body):
             if "SUB-TOTAL" in charge_m.group(0):
                 continue
@@ -574,23 +640,48 @@ def parse_kh04_usd(text: str) -> Dict:
             rows.append({**ticket, "description": desc.strip(),
                           "amount": _kh04_num(amt2), "vat": "N/A"})
 
-    rows.append({**header, "description": "VAT", "amount": "N/A",
-                  "vat": _kh04_num(vat_m.group(2)) if vat_m else None})
+    if vat_m:
+        rows.append({**header, "description": "VAT", "amount": "N/A",
+                      "vat": _kh04_num(vat_m.group(2))})
     return {"header": {}, "items": rows}
 
 
 def _kh04_usd_totals(text: str, which: str):
-    m = _KH04USD_TOTAL_RE.search(text)
+    m = _KH04USD_TOTAL_RE.search(text) or _KH04USD_TOTAL_SIMPLE_RE.search(text)
     if not m:
         return None
     return _kh04_num(m.group(1) if which == "net" else m.group(3))
 
 
+# ---------------------------------------------------------------------------
+# 合併兩種版面：逐頁判斷是哪一種、分派給對應的 parse (multi_page_pdf)
+# ---------------------------------------------------------------------------
+
+def detect_kh04(text: str) -> bool:
+    return _detect_kh04_cot(text) or _detect_kh04_usd(text)
+
+
+def parse_kh04(text: str) -> Dict:
+    if _detect_kh04_cot(text):
+        return _parse_kh04_cot(text)
+    if _detect_kh04_usd(text):
+        return _parse_kh04_usd(text)
+    return {"header": {}, "items": [{}]}
+
+
+def _kh04_total_any(text: str, which: str):
+    """先試代墊款單 (COT) 的合計列，抓不到再試 TAX INVOICE (PNHT) 的合計列；
+    逐頁呼叫 (multi_page_pdf)，兩種版面不會同時出現在同一頁，不會互相干擾。"""
+    value = _kh04_totals(text, which)
+    return value if value is not None else _kh04_usd_totals(text, which)
+
+
 register_supplier(
-    "KH04_USD", "DHL Express ( Cambodia) Ltd.",
-    detect_kh04_usd, parse_kh04_usd,
-    extract_total=lambda t: _kh04_usd_totals(t, "net"),
-    extract_grand_total=lambda t: _kh04_usd_totals(t, "gross"),
+    "KH04", "DHL Express (Cambodia) Ltd",
+    detect_kh04, parse_kh04,
+    multi_page=True,
+    extract_total=lambda t: _kh04_total_any(t, "net"),
+    extract_grand_total=lambda t: _kh04_total_any(t, "gross"),
 )
 
 

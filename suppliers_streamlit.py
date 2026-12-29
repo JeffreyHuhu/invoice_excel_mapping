@@ -111,10 +111,11 @@ SUPPLIER_NUMBERS = {
     # REIMBURSEMENT 兩個供應商代號，2026-12-25 合併成一個 (兩種抬頭同一家公司)。
     "KH01_OPL_USD": ("KH01", "100020527", "ORIENTAL LOGISTICS & DISTRIBUTION (CAMBODIA) CO., LTD"),
     # 柬埔寨 1-9 月未稅合計排名第 4 家：DHL Express Cambodia ltd. (廠商代號
-    # 100020228)；KH04 是代墊款單 (KHR)、KH04_USD 是 TAX INVOICE (USD)，
-    # 同一家公司依幣別分兩個供應商代號 (使用者 2026-12-25 指定)。
+    # 100020228)。每月帳單是一整批發票裝訂成一份 PDF，一頁一張，混著代墊款單
+    # (KHR) 跟 TAX INVOICE (USD) 兩種版面；2026-12-29 查出兩種版面會混在同一
+    # 份檔案裡，不能分成兩個供應商代號 (會漏掉混在另一種版面裡的發票)，改成
+    # 逐頁判斷、同一個代號 "KH04" (suppliers_cambodia_streamlit.py)。
     "KH04": ("KH04", "100020228", "DHL Express (Cambodia) Ltd."),
-    "KH04_USD": ("KH04", "100020228", "DHL Express (Cambodia) Ltd."),
     # 柬埔寨 1-9 月未稅合計排名第 6 家：DOLPHIN INTERNATIONAL TRANSPORTATION
     # CO.,LTD (廠商代號 100032453)，只有美金帳單 (使用者 2026-12-25 指定代號加 _USD)。
     "KH05_USD": ("KH05", "100032453", "DOLPHIN INTERNATIONAL TRANSPORTATION CO.,LTD"),
