@@ -831,8 +831,10 @@ def _bd05_fuzzy_known_prefix(value: Optional[str]) -> Optional[str]:
 
 
 _BD05_ITEM_RE = re.compile(
+    # 櫃型前的引號跟數字之間 OCR 偶爾多一個空格 (例如 "1X20 'GP")，O/F、THC
+    # 這兩項金額通常最大，漏掉會讓金額稽核差很多：引號前的 \s* 要容忍這個空格。
     r"^(?P<desc>.+?)\s+"
-    r"(?P<qty>[\di\[]+\s*X\s*\d{1,3}[\"'\u2019]?[A-Z]{0,4}|MINI|[\di]+\s*SET|[\d.,]+\s*[\"'\u2019]?\s*[A-Z]+)\s*"
+    r"(?P<qty>[\di\[]+\s*X\s*\d{1,3}\s*[\"'\u2019]?[A-Z]{0,4}|MINI|[\di]+\s*SET|[\d.,]+\s*[\"'\u2019]?\s*[A-Z]+)\s*"
     r"[-~*=—|:.sS«»]*\s*(?:USD|US\$)\s*[-~*=—|:.sS«»]*\s*(?P<price>[\d.,]+)\s*[|]?\s+(?P<amt>[\d.,]+)",
     re.IGNORECASE)
 
@@ -884,6 +886,9 @@ _BD05_HBL_RE = re.compile(r"HB\s*/\s*L[\s:\-=—]*(\S+)", re.IGNORECASE)
 _BD05_ONBOARD_RE = re.compile(r"ON\s*BOARD\s*:?\s*([A-Z]{3})\.?\s*(\d{1,2})\s*,\s*(\d{4})", re.IGNORECASE)
 _BD05_CNEE_STOP_RE = re.compile(r"CNEE\s*:\s*(.+?)\s+CLOSING", re.IGNORECASE)
 _BD05_CNEE_COMMA_RE = re.compile(r"CNEE\s*:\s*(.+?,)", re.IGNORECASE)
+# CLOSING 跟逗號都沒印在同一行時 (常見版型：CNEE 這一行只有公司名稱，換行
+# 接 VSL/VOY/LINE)，退回抓到這一行結尾。
+_BD05_CNEE_EOL_RE = re.compile(r"CNEE\s*:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
 # VSL 常被 OCR 讀成 VSI (L/I 混淆)、"/" 讀成 "."：分隔符放寬。
 _BD05_VESSEL_STOP_RE = re.compile(r"[VY]S[IL]\.?\s*/?\s*VOY\s*/?\s*LINE\s*:\s*(.+?)\s*\(Normal\)", re.IGNORECASE)
 _BD05_VESSEL_SALES_RE = re.compile(r"[VY]S[IL]\.?\s*/?\s*VOY\s*/?\s*LINE\s*:\s*(.+?)\s+Sales", re.IGNORECASE)
@@ -931,10 +936,14 @@ def _bd05_volume(cbm: Optional[str], kgs: Optional[str], containers: List[Tuple[
 def _bd05_cnee(main_text: str) -> Optional[str]:
     m = _BD05_CNEE_STOP_RE.search(main_text)
     if m:
-        value = re.sub(r"[\s.]+$", "", m.group(1)).strip()
+        # 結尾偶爾被 OCR 多讀出一個破折號 (CLOSING 前)，一併去掉。
+        value = re.sub(r"[\s.\-\u2013\u2014]+$", "", m.group(1)).strip()
         return _bd05_trim_noise(value)
     m = _BD05_CNEE_COMMA_RE.search(main_text)
-    return m.group(1).strip() if m else None
+    if m:
+        return m.group(1).strip()
+    m = _BD05_CNEE_EOL_RE.search(main_text)
+    return _bd05_trim_noise(m.group(1).strip()) if m else None
 
 
 def _bd05_vessel(main_text: str) -> Optional[str]:
@@ -978,12 +987,27 @@ def _bd05_dest(main_text: str) -> Optional[str]:
     return "CHATTOGRAM, BANGLADESH" if "OUTBOUND DEBIT NOTE" in main_text.upper() else None
 
 
+#「US$」這個合計列常被 OCR 讀錯：$ 看成 S (「USS」)、前面多出一段亂碼
+# (「aaa US$」)、$ 跟金額間多一個「=」。放寬比對，取這一列 (CNTR NO 之前)
+# 最後一個「US$/USS [=:]? 金額」當合計；不要求整行只有這個值。
+_BD05_GRAND_TOTAL_RE = re.compile(r"US\$?S?\s*[=:]?\s*([\d,]+\.\d{2})", re.IGNORECASE)
+
+
 def _bd05_extract_grand_total(text: str) -> Optional[float]:
     """帳單印的合計 (含 7.5% TAX/VAT)，例如 "US$ 2,680.00"：查核費用加總
-    (不含稅) + 7.5% TAX/VAT 加總 = 這個值 (CLAUDE.md VAT 分類第 2 種)。"""
+    (不含稅) + 7.5% TAX/VAT 加總 = 這個值 (CLAUDE.md VAT 分類第 2 種)。
+    先試品項表裁切重 OCR 的文字 (items_text)：這段比整頁 OCR (main_text) 乾淨，
+    合計列通常跟著品項列印在裁切範圍內；裁切沒印到合計列才退回整頁文字。"""
     main_text = text.split("\n[[MESSR]]\n", 1)[0].split("\n[[ITEMS]]\n", 1)[0]
-    m = re.search(r"(?m)^\s*US\$\s*([\d,]+\.\d{2})\s*$", main_text)
-    return _bd05_num(m.group(1)) if m else None
+    items_text = text.split("\n[[ITEMS]]\n", 1)[1] if "\n[[ITEMS]]\n" in text else None
+    for candidate in (items_text, main_text):
+        if not candidate:
+            continue
+        candidate = re.split(r"CNTR\s*NO", candidate, maxsplit=1, flags=re.IGNORECASE)[0]
+        matches = _BD05_GRAND_TOTAL_RE.findall(candidate)
+        if matches:
+            return _bd05_num(matches[-1])
+    return None
 
 
 def parse_bd05(text: str) -> Dict:
