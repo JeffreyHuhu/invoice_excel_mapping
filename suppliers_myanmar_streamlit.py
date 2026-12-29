@@ -21,6 +21,8 @@ import datetime
 import re
 from typing import Dict, List, Optional
 
+import pdfplumber
+
 from extract_utils_streamlit import register_supplier
 from suppliers_common_streamlit import (
     _format_date_en, _format_date_en_from_month_name, _dsv_parse_date,
@@ -283,9 +285,17 @@ _MM08_SUPPLIER = "DSV Air & Sea (Myanmar) Limited"
 
 
 def _mm08_detect_base(text: str) -> bool:
+    """除了一般的INVOICE，這家偶爾會開CREDIT NOTE (折讓/退款，格式完全
+    相同，只是"INVOICE"換成"CREDIT NOTE"、日期列沒有"INVOICE"字樣，見
+    下面_MM08_DATE_LINE_RE)，兩種都認 (2026-12-29抽查「無法辨識的檔案」
+    MM00002870發現)。CREDIT NOTE因為"不用付款"，銀行匯款資料整段省略，
+    認不到"DSV AIR & SEA (MYANMAR) LIMITED (MM1)"這個標記，改用"SHIPMENT
+    DETAILS PRINTED BY"(兩種版面都有，夠獨特) 當備援標記。"""
     upper = text.upper()
-    return "DSV AIR & SEA (MYANMAR) LIMITED (MM1)" in upper and bool(
-        re.search(r"INVOICE\s+MM\d+\s+(?:ORIGINAL|EMAIL COPY)", upper))
+    has_marker = ("DSV AIR & SEA (MYANMAR) LIMITED (MM1)" in upper
+                  or "SHIPMENT DETAILS PRINTED BY" in upper)
+    return has_marker and bool(
+        re.search(r"(?:INVOICE|CREDIT NOTE)\s+MM\d+\s+(?:ORIGINAL|EMAIL COPY)", upper))
 
 
 def detect_mm08_usd(text: str) -> bool:
@@ -313,9 +323,11 @@ def _mm08_num(value) -> Optional[float]:
         return None
 
 
-_MM08_INVOICE_NO_RE = re.compile(r"INVOICE\s+(MM\d+)\s+ORIGINAL")
+_MM08_INVOICE_NO_RE = re.compile(r"(?:INVOICE|CREDIT NOTE)\s+(MM\d+)\s+ORIGINAL")
+# CREDIT NOTE版面的日期列沒有"INVOICE"字樣 (只有"...LTD DATE29-May-26"，
+# 一般INVOICE是"...LTD INVOICE DATE05-Nov-25")，"INVOICE "改成選填。
 _MM08_DATE_LINE_RE = re.compile(
-    r"(?m)^(?P<consignee>.+?)\s+INVOICE DATE(?P<date>\d{1,2}-[A-Za-z]{3}-\d{2})\s*$")
+    r"(?m)^(?P<consignee>.+?)\s+(?:INVOICE )?DATE(?P<date>\d{1,2}-[A-Za-z]{3}-\d{2})\s*$")
 _MM08_ORDER_RE = re.compile(
     r"(?s)ORDER NUMBERS / OWNER'S REFERENCE\s*\n(?P<order>.*?)\s*GOODS DESCRIPTION")
 _MM08_ONBOARD_RE = re.compile(
@@ -441,6 +453,142 @@ def _mm08_items(text: str) -> List[Dict]:
     return items
 
 
+# CHARGES表格用LucidaConsole字型；GOODS DESCRIPTION表太長時 (貨物品項很
+# 多，表格溢出到CHARGES表的版位) 兩個表疊在同一y座標，標準extract_text()
+# 把兩邊字元黏成一團亂碼 (例如"4M8A9E9R11S4K3"其實是兩種字交錯)，CHARGES
+# 整筆費用漏算、連"DESCRIPTION CMT IN USD CHARGES IN USD"表頭都認不出來
+# (2026-12-29抽查MM08_USD「低」5份全部命中，含金額最大的Freight/CFS Fee)。
+# 改成只取LucidaConsole字元，依x座標間距還原欄位空白 (這種字沒有被
+# GOODS DESCRIPTION表蓋到的部分一定乾淨，不受亂碼影響)。
+def _mm08_lucida_rows(chars: List[dict]) -> List[str]:
+    """同一組LucidaConsole字元依top分列、依x座標間距還原欄位空白。"""
+    rows: Dict[float, list] = {}
+    for c in chars:
+        rows.setdefault(round(c["top"], 1), []).append(c)
+    lines = []
+    for t in sorted(rows):
+        cs = sorted(rows[t], key=lambda c: c["x0"])
+        buf = [cs[0]["text"]]
+        for prev, cur in zip(cs, cs[1:]):
+            if cur["x0"] - prev["x1"] > 2 and buf[-1] != " ":
+                buf.append(" ")
+            buf.append(cur["text"])
+        line = "".join(buf).strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def _mm08_fee_lines(pdf_path: str) -> List[tuple]:
+    """逐頁回傳 (品項列, 總額列)；沒有CHARGES表的頁兩邊都回傳[]。兩者都是
+    LucidaConsole字，SUBTOTAL/ADD CMT/TOTAL USD的『值』本身也是這個字型
+    (只是這三個值跟品項不同列)，同一頁有"TOTAL CHARGES"列 (品項表結尾)
+    時以它分界，上面是品項、下面依序是SUBTOTAL/ADD CMT/TOTAL USD三個值，
+    不然這三個總額數字會被誤當成多出來的品項列。表格正上方有時還有一個
+    單獨的"CHARGES"小標題 (跟"TOTAL CHARGES"footer不是同一列)，要認
+    "TOTAL"+"CHARGES"同一列才是footer，不能只認"CHARGES"一個字，不然會
+    把這個標題誤判成footer，截斷點切在品項列之前，整表清空 (2026-12-29
+    抽查「無法辨識的檔案」MM00037315發現)。"""
+    pages_lines: List[tuple] = []
+    with pdfplumber.open(pdf_path) as pdf:
+        for page in pdf.pages:
+            words = page.extract_words()
+            end_top = min((w["top"] for w in words if w["text"] == "TOTAL" and w["x0"] < 100
+                           and any(v["text"] == "CHARGES" and abs(v["top"] - w["top"]) < 2
+                                   for v in words)), default=None)
+            lucida = [c for c in page.chars if "Lucida" in c.get("fontname", "")]
+            if end_top is None:
+                pages_lines.append((_mm08_lucida_rows(lucida), []))
+            else:
+                items = [c for c in lucida if c["top"] < end_top]
+                totals = [c for c in lucida if c["top"] >= end_top]
+                pages_lines.append((_mm08_lucida_rows(items), _mm08_lucida_rows(totals)))
+    return pages_lines
+
+
+def _mm08_page_text(pdf_path: str) -> List[str]:
+    """預設擷取文字為底，先拿掉可能已經亂碼/不乾淨的原生CHARGES表頭
+    ("CHARGES IN")，再把這頁LucidaConsole費用列接上乾淨的表頭/表尾，讓
+    _mm08_items()的既有regex永遠比對到這份乾淨版本 (不會比對到亂碼的
+    原生版本)。SUBTOTAL/ADD CMT/TOTAL USD三個值如果也抓得到，一併換成
+    乾淨版本：這三個標籤本身是固定的Helvetica文字、不會亂碼，但跟相鄰
+    的LucidaConsole值偶爾會整個疊在一起 (2026-12-29抽查MM00037315，
+    "SUBTOTAL 47467.7.3287"這種同一個值被接錯位置疊兩次的亂碼)，標籤
+    後面接的數字就跟著錯。這頁沒有費用列時完全不動，含掃描頁留白字串
+    讓呼叫端照常觸發OCR。"""
+    from extract_utils_streamlit import extract_pages_from_pdf
+    pages = extract_pages_from_pdf(pdf_path)
+    fee_lines = _mm08_fee_lines(pdf_path)
+    vessels = _mm08_table_vessel(pdf_path)
+    out = []
+    for i, text in enumerate(pages):
+        items, totals = fee_lines[i] if i < len(fee_lines) else ([], [])
+        if items and text:
+            text = text.replace("CHARGES IN", "CHARGES-IN")
+            text += ("\nDESCRIPTION CMT IN USD CHARGES IN USD\n"
+                     + "\n".join(items) + "\nTOTAL CHARGES\n")
+        if len(totals) == 3 and text:
+            subtotal, add_cmt, total = totals
+            text += f"\nSUBTOTAL {subtotal}\nADD CMT {add_cmt}\nTOTAL USD {total}\n"
+        vessel = vessels[i] if i < len(vessels) else None
+        if vessel and vessel[1] and vessel[2] and text:
+            text += f"\nOCEAN BILL OF LADING HOUSE BILL OF LADING\n{vessel[0]} {vessel[1]} {vessel[2]}\n"
+        out.append(text)
+    return out
+
+
+# GOODS DESCRIPTION表訂單很多時，VESSEL/OCEAN BL/HOUSE BL那一列常常跟
+# 貨物說明的溢出文字疊在一起亂碼 (跟CHARGES表同一個病根)，但這個表格有
+# 實體格線分隔欄位 (find_tables()認得出來)，格線切出的儲存格通常還能依
+# 內部換行正確切出乾淨的VESSEL/OCEAN BL/HOUSE BL值 (抽查MM00043038/
+# MM00044753/MM00049824，比對PDF視覺畫面確認每一筆都正確，含故意只有3碼
+# 的OCEAN BL"270"、"S"開頭的HOUSE BL"SEDC1539960"這種乍看像亂碼其實是
+# 帳單原文的值，2026-12-29)。ORIGIN/ETD/DESTINATION/ETA那一列用同樣技巧
+# 試過，但儲存格內部常常整列就是字元交錯、不像VESSEL列那樣有乾淨的換行
+# 子列可切，沒有可靠的辦法還原，這個函式不處理，維持None/N/A。
+def _mm08_table_vessel(pdf_path: str) -> List[Optional[tuple]]:
+    """逐頁回傳 (vessel, ocean_bl, house_bl) 或None (這頁沒找到/沒有這個表)。"""
+    vre = re.compile(r"^[A-Z][A-Za-z0-9 .\-]*\s/\s\d+[A-Za-z]?\s/\s\d{6,8}$")
+    results: List[Optional[tuple]] = []
+    with pdfplumber.open(pdf_path) as pdf:
+        for page in pdf.pages:
+            found = None
+            for t in page.find_tables():
+                rows = t.extract()
+                flat = "\n".join("\n".join(c for c in row if c) for row in rows)
+                if "GOODS DESCRIPTION" not in flat:
+                    continue
+                for row in rows:
+                    for ci, cell in enumerate(row):
+                        if not cell:
+                            continue
+                        lines = cell.split("\n")
+                        for li, line in enumerate(lines):
+                            if not vre.match(line.strip()):
+                                continue
+                            vessel = line.strip()
+                            ocean_bl = house_bl = None
+                            for ci2, cell2 in enumerate(row):
+                                if ci2 == ci or not cell2:
+                                    continue
+                                lines2 = cell2.split("\n")
+                                if li < len(lines2) and lines2[li].strip():
+                                    if ocean_bl is None:
+                                        ocean_bl = lines2[li].strip()
+                                    elif house_bl is None:
+                                        house_bl = lines2[li].strip()
+                            found = (vessel, ocean_bl, house_bl)
+                            break
+                        if found:
+                            break
+                    if found:
+                        break
+                if found:
+                    break
+            results.append(found)
+    return results
+
+
 def _mm08_total(text: str) -> Optional[float]:
     m = re.search(r"SUBTOTAL\s+([\d,]+\.\d{2})", text)
     return _mm08_num(m.group(1)) if m else None
@@ -495,6 +643,7 @@ register_supplier(
     extract_total=_mm08_total,
     extract_grand_total=_mm08_grand_total,
     invoice_page=_mm08_invoice_page,
+    page_text=_mm08_page_text,
 )
 register_supplier(
     "MM08_MMK", _MM08_SUPPLIER,
@@ -502,6 +651,7 @@ register_supplier(
     extract_total=_mm08_total,
     extract_grand_total=_mm08_grand_total,
     invoice_page=_mm08_invoice_page,
+    page_text=_mm08_page_text,
 )
 
 
