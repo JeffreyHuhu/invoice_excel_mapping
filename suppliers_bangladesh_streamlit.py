@@ -46,6 +46,10 @@ from suppliers_common_streamlit import (
 # 部份工作表 (例如 IMPORT INVOICE 的 "Sheet2 (2)") 是 2022 年的舊範本殘留，
 # 每個檔案都重複出現：D.Date 早於 2025 年，或 D.Date 和 Shipment Date 都
 # 沒有的 BILL，不轉 (_razia_skip())。
+# 同一個 Bill No 偶爾出現兩次 (2026-12-29 發現)：原帳單重複列印同一張 BILL，
+# 或同一個 Job No 底下 FCL/LCL 各開一張、剛好共用同一個 Bill No。兩種情形
+# 都用 _razia_dedupe_bills() 處理 (重複列印的只留一筆；內容不同的加序號尾碼
+# 區分)，不要改 detect/其他欄位擷取規則。
 
 _RAZIA_SUPPLIER = "Razia Trade International (Pvt) Ltd."
 
@@ -203,7 +207,37 @@ def _razia_bills(rows: List[list]) -> List[Dict]:
         if fields:
             pending.update(fields)
         i += 1
-    return bills
+    return _razia_dedupe_bills(bills)
+
+
+def _razia_dedupe_bills(bills: List[Dict]) -> List[Dict]:
+    """同一個 Bill No 在帳單裡出現兩次時 (2026-12-29 發現兩種情形)：
+      1. 內容 (總額 + 明細) 完全相同：原帳單重複列印同一張 BILL，只留第一筆。
+      2. 內容不同 (例如同一個 Job No 底下 FCL/LCL 各開一張，剛好共用同一個
+         Bill No)：是兩張不同的帳單，幫第 2 筆以後的 bill_no 加上序號尾碼
+         " (2)"、" (3)" 區分，避免下游依 invoice_no 把兩張不同帳單的明細併
+         在一起做金額勾稽 (兩張各自的總額對不上合併後的明細加總)。"""
+    seen_sig: Dict[str, set] = {}
+    counts: Dict[str, int] = {}
+    out: List[Dict] = []
+    for bill in bills:
+        bill_no = bill.get("bill_no")
+        if not bill_no:
+            out.append(bill)
+            continue
+        sig = (bill.get("total"),
+               tuple((it.get("description"), it.get("amount")) for it in bill.get("items", [])))
+        sigs = seen_sig.setdefault(bill_no, set())
+        if sig in sigs:
+            continue  # 原帳單重複列印同一張 BILL，跳過
+        sigs.add(sig)
+        n = counts.get(bill_no, 0) + 1
+        counts[bill_no] = n
+        if n > 1:
+            bill = dict(bill)
+            bill["bill_no"] = f"{bill_no} ({n})"
+        out.append(bill)
+    return out
 
 
 def _razia_skip(bill: Dict) -> bool:
