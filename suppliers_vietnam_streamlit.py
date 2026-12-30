@@ -3950,7 +3950,11 @@ def _vt_make(supplier: str, cfgs: List[Tuple[str, Dict]]):
                 try:
                     dated.append(datetime.datetime.strptime(d_raw, "%d %b %Y"))
                 except ValueError:
-                    pass
+                    # 日期格式對但本身無效 (例如「32 Dec 2024」沒有 32 號)：這一列當作
+                    # 沒有日期，才會在下面被 latest/檔名年月補上，不是保留這個無效值
+                    # (2026-12-31 發現：之前只排除在 latest 候選之外，這一列自己的
+                    # invoice_date 卻原封不動留著無效字串，到匯出 Excel 時解析失敗)
+                    it["invoice_date"] = None
         latest = max(dated).strftime("%d %b %Y") if dated else _vt_name_month_end(book)
         ym = _vt_name_month(book)
         for it in items:
@@ -6911,8 +6915,31 @@ def _ct_pc_extra_notes(book) -> List[Dict]:
     return items
 
 
+# "VPxxx241227002" 這種代墊快遞費發票號碼，字軌後面就是 YYMMDD (使用者 2026-12-31
+# 回報 CONG THANH 一批 VP 開頭發票全部被擷取成同一個錯誤日期 2017-12-31 才發現)：
+# 對帳表自己的 DATE 欄位是人工依序填號，偶爾填過頭變成不存在的日期 (例如「32」、
+# 「33」號，見 _vt_make 的 strptime 失敗處理)，這種列退回用整張表最晚日期補，
+# 跟發票號碼本身代表的日期對不上。發票號碼比對帳表的 DATE 欄更可靠，日期欄
+# 有效時兩者本來就一致，所以這裡一律用發票號碼校正，不只在欄位無效時才校正。
+_VP_DATE_RE = re.compile(r"^VP[A-Z]{2,6}(\d{2})(\d{2})(\d{2})\d{3}$")
+
+
+def _ct_pc_fix_vp_dates(items: List[Dict]) -> None:
+    for it in items:
+        m = _VP_DATE_RE.match(it.get("invoice_no") or "")
+        if not m:
+            continue
+        yy, mm, dd = (int(x) for x in m.groups())
+        try:
+            it["invoice_date"] = datetime.date(2000 + yy, mm, dd).strftime("%d %b %Y")
+        except ValueError:
+            pass   # 發票號碼本身的日期也不合理 (例如月份超過 12)：保留原值
+
+
 def _ct_pc_parse_all(book) -> List[Dict]:
     parsed = _ct_pc_parse(book)
+    for p in parsed:
+        _ct_pc_fix_vp_dates(p["items"])
     extra_notes = _ct_pc_extra_notes(book)
     if extra_notes:
         parsed.append({"header": {}, "items": extra_notes})
