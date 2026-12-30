@@ -2164,7 +2164,8 @@ def is_fcr_or_awb(text: str) -> bool:
                 or ("AIRPORT OF DEPARTURE" in upper and "AIRPORT OF DESTINATION" in upper))
 
 
-_BOOKING_INDEX_ATTACHED_FOR_RE = re.compile(r"ATTACH\w*\s+FOR[:\s]", re.I)
+_BOOKING_INDEX_ATTACHED_FOR_RE = re.compile(r"ATTACH\w*\s*[:\s]\s*(?:S|D)\S?\s*/", re.I)
+_BOOKING_INDEX_FOR_ATTACH_RE = re.compile(r"FOR\s*:?\s*\n?\s*ATTACH", re.I)
 
 
 def is_booking_index_attachment(text: str, rows: Optional[List[Dict]] = None) -> bool:
@@ -2172,18 +2173,24 @@ def is_booking_index_attachment(text: str, rows: Optional[List[Dict]] = None) ->
     "Attached For <單號>"，底下是 Sr.No/Booking Number/Customer Ref. No/
     EDNo 的表格，完全沒有金額、沒有 Grand Total (2026-12-30 緬甸 MM10
     「未知供應商」低信心抽查發現，約 116 份)。OCR 常把 "Attached" 讀成
-    殘缺字、"SI" 讀成 "5l"/"Sl"，不靠單號比對，只認表頭組合當可靠備援。
-    已經擷取到真正金額的帳單 (rows 有值) 一律排除：這種多頁 PDF 夾帶的
-    附件頁 (例如 MM10 帳單本身夾帶的海關表格) 文字裡可能剛好出現這些關鍵字，
-    但帳單頁本身已經擷取成功，不可誤判整份都不是帳單 (2026-12-30 修正：
-    20250116.pdf 等正常 MM10 帳單曾被此規則誤判)。"""
+    殘缺字、"SI" 讀成 "5l"/"Sl"，不靠單號比對，只認表頭組合當可靠備援；
+    "Booking Number" 有時候印成 "BookingNo" 沒有空格，"Attached For" 的
+    詞序有時候也會反過來變成 "For: / Attach" (雙欄 OCR 常見，2026-12-30
+    SI-0-13793/SI-0-14376 CO FORM 兩份才發現)，所以兩種詞序都接受、
+    "Booking" 不要求後面一定有 "Number"。已經擷取到真正金額的帳單
+    (rows 有值) 一律排除：這種多頁 PDF 夾帶的附件頁 (例如 MM10 帳單本身
+    夾帶的海關表格) 文字裡可能剛好出現這些關鍵字，但帳單頁本身已經擷取
+    成功，不可誤判整份都不是帳單 (2026-12-30 修正：20250116.pdf 等正常
+    MM10 帳單曾被此規則誤判)。"""
     if any(str(r.get("amount") or "").strip() not in ("", "N/A") for r in rows or []):
         return False
     upper = (text or "").upper()
     if "GRAND TOTAL" in upper:
         return False
-    has_header = ("BOOKING NUMBER" in upper and "CUSTOMER REF" in upper and "EDNO" in upper)
-    return bool(_BOOKING_INDEX_ATTACHED_FOR_RE.search(upper) or has_header)
+    has_header = ("BOOKING" in upper and "CUSTOMER REF" in upper and "EDNO" in upper)
+    return bool(_BOOKING_INDEX_ATTACHED_FOR_RE.search(upper)
+                or _BOOKING_INDEX_FOR_ATTACH_RE.search(upper)
+                or has_header)
 
 
 def is_customs_release_order(text: str, rows: Optional[List[Dict]] = None) -> bool:
