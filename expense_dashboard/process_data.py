@@ -34,6 +34,7 @@ import argparse
 import logging
 import multiprocessing
 import os
+import re
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -120,9 +121,22 @@ def get_logger() -> logging.Logger:
 # 掃描檔案
 # ============================================================
 
-def _result_name(file_name: str) -> str:
-    """原始帳單檔名 -> 轉檔工具產生的轉檔結果檔名。"""
-    return f"{os.path.splitext(file_name)[0]}{RESULT_SUFFIX}"
+# 歸檔補檔名衝突時，是在「原始檔名幹」後面加 _<N> (例如 X.xlsx -> X_2.xlsx)；
+# 轉檔工具的輸出是在「_轉檔結果」後面加 _<N> (X_2.xlsx 轉出 X_轉檔結果_2.xlsx，
+# 不是 X_2_轉檔結果.xlsx)。只比對第一種會漏判，把原始帳單誤當轉檔結果去讀
+# (2026-12-30 柬埔寨 KH02 發現)。
+_ARCHIVE_DUP_SUFFIX_RE = re.compile(r"^(.*)_(\d+)$")
+
+
+def _result_names(file_name: str):
+    """原始帳單檔名 -> 轉檔工具可能產生的轉檔結果檔名 (含歸檔改名的情況)。"""
+    stem = os.path.splitext(file_name)[0]
+    names = {f"{stem}{RESULT_SUFFIX}"}
+    m = _ARCHIVE_DUP_SUFFIX_RE.match(stem)
+    if m:
+        base, suffix = m.groups()
+        names.add(f"{base}_轉檔結果_{suffix}.xlsx")
+    return names
 
 
 def _is_target_folder(name: str, level: str, supplier_folder: Optional[str]) -> bool:
@@ -150,7 +164,7 @@ def scan_excel_files(roots: List[Path], level: str,
                 stack.append(entry.path)
             elif target and entry.name.lower().endswith((".xlsx", ".xlsm")) \
                     and not entry.name.startswith(("~$", SUMMARY_REPORT_PREFIX)) \
-                    and _result_name(entry.name) not in names:
+                    and names.isdisjoint(_result_names(entry.name)):
                 # 最後一個條件：Excel 帳單 (越南供應商) 轉檔後，原始帳單跟
                 # 「<檔名>_轉檔結果.xlsx」放在同一個資料夾，原始帳單不是轉檔結果
                 st = entry.stat()
