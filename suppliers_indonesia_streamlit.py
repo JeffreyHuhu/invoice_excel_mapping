@@ -7904,6 +7904,65 @@ def detect_handal(text: str) -> bool:
 _HANDAL_XLS_INV_RE = re.compile(r"(?:INVOICE\s*NO|NO\s*INVOICE)\s*[:=]\s*(HE[A-Z]\d{8})")
 # 品牌暱稱 -> 集團公司名稱 (使用者 2026-11-18 確認，跟同系列其他份帳單一致)
 _HANDAL_BRAND_CONSIGNEES = {"ADIDAS": "PT. GLOSTAR INDONESIA", "NIKE": "NIKOMAS GEMILANG"}
+# 抬頭「TANGGAL D1 月1 [年1] SAMPAI DENGAN D2 月2 年2」這段期間 (使用者 2026-12-31
+# 確認：ADIDAS 183 NA626、ADIDAS 134 NA577 兩份帳單發現，TGL 欄本身不可靠，要
+# 改用這段期間校正年份，見 _handal_period()/_handal_tgl_date() 說明)。
+_HANDAL_PERIOD_RE = re.compile(
+    r"TANGGAL\s+(\d{1,2})\s+([A-Z]+)\s*(\d{4})?\s*SAMPAI\s+DENGAN\s+(\d{1,2})\s+([A-Z]+)\s+(\d{4})")
+_HANDAL_TGL_TEXT_RE = re.compile(r"^(\d{1,2})/(\d{1,2})/(\d{2,4})$")
+
+
+def _handal_period(top: str) -> Optional[Tuple[datetime.date, datetime.date]]:
+    """帳單抬頭「TANGGAL 29 DESEMBER SAMPAI DENGAN 03 JANUARI 2025」這段期間，比
+    每列自己的 TGL 欄更可靠：TGL 欄曾經年份打錯 (例如 2005，應該是 2024)，也可能
+    是純文字格式 ("02/01/25") 完全抓不到型別。抬頭沒有年份 (常見只在結尾月份
+    標年份) 時，用月份是否跨年 (12月接1月) 判斷起始年份要不要減 1。抓不到這段
+    抬頭文字就回傳 None，呼叫端退回原本只看 TGL 欄本身的做法。"""
+    m = _HANDAL_PERIOD_RE.search(top)
+    if not m:
+        return None
+    d1, mon1, y1, d2, mon2, y2 = m.groups()
+    month1, month2 = INDO_MONTHS.get(mon1.lower()), INDO_MONTHS.get(mon2.lower())
+    if not month1 or not month2:
+        return None
+    year2 = int(y2)
+    year1 = int(y1) if y1 else (year2 - 1 if month1 > month2 else year2)
+    try:
+        return (datetime.date(year1, month1, int(d1)), datetime.date(year2, month2, int(d2)))
+    except ValueError:
+        return None
+
+
+def _handal_tgl_date(value, period: Optional[Tuple[datetime.date, datetime.date]]) -> Optional[datetime.date]:
+    """TGL 欄儲存格 -> 校正後的日期。真日期型別取它的月/日，純文字格式
+    ("02/01/25") 直接解析數字；年份一律改用 period (帳單抬頭期間) 校正，哪個
+    月份對得上就用那邊的年份，TGL 欄自己的年份不可靠 (見 _handal_period())。
+    period 抓不到、或月份兩邊都對不上時，退回原本的做法：真日期型別才採用、
+    照抄它自己的年份；純文字格式維持抓不到 (不要冒然猜年份)。"""
+    is_real_date = isinstance(value, (datetime.date, datetime.datetime))
+    if is_real_date:
+        day, month, year = value.day, value.month, value.year
+    else:
+        m = _HANDAL_TGL_TEXT_RE.match(_vn_text(value).strip())
+        if not m:
+            return None
+        day, month, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if year < 100:
+            year += 2000
+    if period:
+        start, end = period
+        if month == start.month:
+            year = start.year
+        elif month == end.month:
+            year = end.year
+        elif not is_real_date:
+            return None  # 文字格式月份跟期間對不上，不硬猜年份
+    elif not is_real_date:
+        return None  # 沒有期間可以校正，文字格式維持抓不到 (跟改之前一樣)
+    try:
+        return datetime.date(year, month, day)
+    except ValueError:
+        return None
 
 
 def _handal_rekap_sheet(rows: List[list]) -> Optional[Tuple[Dict, Dict]]:
@@ -7915,6 +7974,7 @@ def _handal_rekap_sheet(rows: List[list]) -> Optional[Tuple[Dict, Dict]]:
     inv = _HANDAL_XLS_INV_RE.search(top)
     if not inv:
         return None
+    period = _handal_period(top)
     labels = [_vn_text(c).strip().upper() for c in rows[head]]
     feet_col, end = labels.index("FEET"), labels.index("JUMLAH")
     cont_col = next((k for k, v in enumerate(labels) if v.startswith("NO CONT")), None)
@@ -7961,15 +8021,16 @@ def _handal_rekap_sheet(rows: List[list]) -> Optional[Tuple[Dict, Dict]]:
                     if "DISCOUNT" in lbl.upper():
                         amount = -amount
                     items.append({"description": lbl, "amount": amount, "vat": None, **extra})
-            d = _vn_cell(r, 1)
-            if isinstance(d, (datetime.date, datetime.datetime)):
+            d = _handal_tgl_date(_vn_cell(r, 1), period)
+            if d is not None:
                 dates.append(d)
         elif _vn_num(_vn_cell(r, end)) is not None:
             total = _vn_num(_vn_cell(r, end))                 # 各欄合計列
             break
     if not items:
         return None
-    # 表上沒有發票日期：暫用最後一個裝貨日 (TGL MUAT)，待使用者確認
+    # 表上沒有發票日期：暫用最後一個裝貨日 (TGL MUAT)，年份用抬頭期間校正過
+    # (見 _handal_tgl_date())
     header = {"invoice_no": inv.group(1), "supplier": "PT. HANDAL MANDIRI TRANSINDO", "consignee": consignee,
               "invoice_date": max(dates).strftime("%d %b %Y") if dates else None}
     return ({"header": header, "items": items},
