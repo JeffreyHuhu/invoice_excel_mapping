@@ -2164,6 +2164,32 @@ def is_fcr_or_awb(text: str) -> bool:
                 or ("AIRPORT OF DEPARTURE" in upper and "AIRPORT OF DESTINATION" in upper))
 
 
+_BOOKING_INDEX_ATTACHED_FOR_RE = re.compile(r"ATTACH\w*\s+FOR[:\s]", re.I)
+
+
+def is_booking_index_attachment(text: str) -> bool:
+    """這份是「Attached For SI/DN/xxxxx」訂艙索引清單，不是帳單：開頭印
+    "Attached For <單號>"，底下是 Sr.No/Booking Number/Customer Ref. No/
+    EDNo 的表格，完全沒有金額、沒有 Grand Total (2026-12-30 緬甸 MM10
+    「未知供應商」低信心抽查發現，約 116 份)。OCR 常把 "Attached" 讀成
+    殘缺字、"SI" 讀成 "5l"/"Sl"，不靠單號比對，只認表頭組合當可靠備援。"""
+    upper = (text or "").upper()
+    if "GRAND TOTAL" in upper:
+        return False
+    has_header = ("BOOKING NUMBER" in upper and "CUSTOMER REF" in upper and "EDNO" in upper)
+    return bool(_BOOKING_INDEX_ATTACHED_FOR_RE.search(upper) or has_header)
+
+
+def is_customs_release_order(text: str) -> bool:
+    """這份是緬甸海關「Release order notification (Inward processing) and
+    bonded transportation」放行通知單，不是 Hutchison 帳單 (2026-12-30
+    緬甸 MM10「未知供應商」低信心抽查發現，約 27 份)。"RELEASE ORDER
+    NOTIFICATION" 跟 "INWARD PROCESSING" 這兩段 OCR 讀起來很穩定，其他
+    細節 (日期、單號) 雜訊很重，不拿來比對。"""
+    upper = (text or "").upper()
+    return "RELEASE ORDER NOTIFICATION" in upper and "INWARD PROCESSING" in upper
+
+
 def standalone_tax_invoice_owner(pdf_path: str, text: str) -> Optional[str]:
     """判斷這份 PDF 是不是「單獨一份的稅務發票」。
 
