@@ -164,9 +164,11 @@ SUPPLIER_NUMBERS = {
     "BD05_OPL_USD": ("BD05", "100029227", "Oriental Power Logistics Co., Ltd."),
     "BD07_JANE_TRADING": ("BD07", "100020986", "Jane Trading Corporation Ltd."),
     "BD10_AR_EXPRESS": ("BD10", "100032197", "M/S A.R.EXPRESS"),
-    # 廠商代號暫定 (使用者的修改說明沒有給 1224 資料夾代號)，等使用者確認後要改
-    "BD11_WAGON_USD": ("BD11", "999999999(暫定)", "TRANS WAGON INTERNATIONAL CO.,LTD"),
-    "BD16_FLORA": ("BD16", "100021010", "M/S. FLORA & BROTHERS (PVT.) LTD."),
+    # 帳單印的公司名稱是 TRANS WAGON INTERNATIONAL CO.,LTD (見
+    # suppliers_bangladesh_streamlit.py 的 _BD11_SUPPLIER，照抄不要改)，
+    # 但使用者 2026-12-30 確認這家在彙總表「孟」分頁序號 11 登記的廠商代號
+    # 是華泓國際運輸股份有限公司 (WAGON GROUP 旗下公司)。
+    "BD11_WAGON_USD": ("BD11", "100005739", "華泓國際運輸股份有限公司"),
 }
 
 for _key, (_number, _vendor_code, _name) in SUPPLIER_NUMBERS.items():
