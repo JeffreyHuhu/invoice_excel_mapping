@@ -2189,14 +2189,19 @@ def is_booking_index_attachment(text: str, rows: Optional[List[Dict]] = None) ->
 def is_customs_release_order(text: str, rows: Optional[List[Dict]] = None) -> bool:
     """這份是緬甸海關「Release order notification (Inward processing) and
     bonded transportation」放行通知單，不是 Hutchison 帳單 (2026-12-30
-    緬甸 MM10「未知供應商」低信心抽查發現，約 27 份)。"RELEASE ORDER
-    NOTIFICATION" 跟 "INWARD PROCESSING" 這兩段 OCR 讀起來很穩定，其他
-    細節 (日期、單號) 雜訊很重，不拿來比對。已經擷取到真正金額的帳單
+    緬甸 MM10「未知供應商」低信心抽查發現，約 27 份)。標題有三段固定字眼
+    ("RELEASE ORDER NOTIFICATION"、"INWARD PROCESSING"、"BONDED
+    TRANSPORTATION")，每次 OCR 壞的是其中「不同一段」(例如這次
+    "processing" 壞、下次換 "Release" 壞)：改成三段只要比對到一段就算
+    (2026-12-30 抽查 20250769/20250776/20250789/20260342 四份才發現，
+    20250776 連前兩段都壞、只有第三段乾淨)。已經擷取到真正金額的帳單
     (rows 有值) 一律排除 (理由同 is_booking_index_attachment)。"""
     if any(str(r.get("amount") or "").strip() not in ("", "N/A") for r in rows or []):
         return False
     upper = (text or "").upper()
-    return "RELEASE ORDER NOTIFICATION" in upper and "INWARD PROCESSING" in upper
+    return ("RELEASE ORDER NOTIFICATION" in upper
+            or "INWARD PROCESSING" in upper
+            or "BONDED TRANSPORTATION" in upper)
 
 
 def standalone_tax_invoice_owner(pdf_path: str, text: str) -> Optional[str]:
