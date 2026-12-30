@@ -3725,8 +3725,18 @@ def audit_invoice_totals(
             MOL 抽查 OCT.2026 SSEM11Z05707：兩組真的重印頁被各加了兩次，總額
             變成帳單本身的 1.68 倍)。改成記錄『這一頁的整頁文字有沒有算過』，
             同一張發票底下，整頁文字一字不差才算重印，不管總額數字是否剛好
-            跟別的子訂單相同。"""
-            seen = _merge_seen_pages.setdefault(nk, set())
+            跟別的子訂單相同。
+
+            ⚠️ seen 的 key 要帶 id(found)，不能只用 nk：未稅總額/含稅總額/實付
+            金額三項稽核各自獨立呼叫 _merge() (totals_found/grand_totals_found/
+            final_totals_found 是三個不同的 dict)，同一頁會連續呼叫三次，傳入
+            同一個 page_sig。只用 nk 當 key 時，第一項稽核 (例如未稅總額) 先把
+            這一頁標記成『這個 nk 已經處理過』，第二項稽核 (含稅總額) 對同一頁
+            同一個 nk 呼叫 _merge() 時會被誤判成『重印頁』直接跳過，這一頁的
+            含稅總額就整個沒有被計入 (2026-12-30 VN09 MOL 抽查 JUN.2025
+            SSEM11Z…草稿重開號 VN2087655：未稅總額稽核先佔用了 seen，含稅總額
+            被跳過，兩張草稿的含稅總額互相配錯組，TOTAL_GRAND_MISMATCH)。"""
+            seen = _merge_seen_pages.setdefault((id(found), nk), set())
             if page_sig in seen:
                 return
             seen.add(page_sig)
