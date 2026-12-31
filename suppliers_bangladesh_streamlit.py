@@ -1041,14 +1041,34 @@ def _bd05_extract_grand_total(text: str) -> Optional[float]:
     # 品項列自己的金額當合計 (2026-12-31 樣本)。簽名/註腳本身不會出現
     # "US$/USS 金額" 這種格式，不截斷也不會誤抓。
     main_text = text.split("\n[[MESSR]]\n", 1)[0].split("\n[[ITEMS]]\n", 1)[0]
+    # 送件函彙總頁 (同一個 FILE NO 底下兩張 DEBIT NOTE，彙總頁把兩張的
+    # 合計加起來先印在最前面一頁)：不是帳單本身，detect_bd05() 不會認列，
+    # 但偶爾也會被這個函式抓到一個「合計」，造成跨頁稽核把它跟底下兩張
+    # 各自的合計重複相加 (2026-12-31 樣本 OLC25090216CCTA，總額被算成
+    # 兩倍)。真正的帳單頁一定有這個抬頭，沒有就不是帳單頁，不要抓總額。
+    if "OUTBOUND DEBIT NOTE" not in main_text.upper() and "OUTBOUND INVOICE" not in main_text.upper():
+        return None
     items_text = text.split("\n[[ITEMS]]\n", 1)[1] if "\n[[ITEMS]]\n" in text else None
+    total = None
     for candidate in (items_text, main_text):
         if not candidate:
             continue
         matches = _BD05_GRAND_TOTAL_RE.findall(candidate)
         if matches:
-            return _bd05_num(matches[-1])
-    return None
+            total = _bd05_num(matches[-1])
+            break
+    if total is None:
+        return None
+    # S/O# 對應的發票號碼被 _BD05_KNOWN_INVOICE_BY_ORDER 改過時 (OCR 把
+    # FILE NO 讀錯一碼)，這一頁本身印的仍是錯誤的舊號碼，金額稽核用整頁
+    # 文字比對發票號碼會找不到已改過的正確號碼、判定成「沒有總額可查」
+    # (2026-12-31 樣本 order_no 26020002)。改成回傳 {正確發票號碼: 總額}，
+    # 金額稽核函式本身就支援這種「指名歸屬」的回傳格式，不用改共用程式。
+    so_m = _BD05_SO_RE.search(main_text)
+    order_no = so_m.group(1) if so_m else None
+    if order_no in _BD05_KNOWN_INVOICE_BY_ORDER:
+        return {_BD05_KNOWN_INVOICE_BY_ORDER[order_no]: total}
+    return total
 
 
 def parse_bd05(text: str) -> Dict:
