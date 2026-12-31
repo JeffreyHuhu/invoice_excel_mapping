@@ -2687,6 +2687,8 @@ def _ch03_pages(pdf_path: str) -> List[str]:
 
 
 def _ch03_total(text: str) -> Optional[float]:
+    """頁尾「合 计 金额」是含稅請款總額 (等於每筆「未稅+VAT」加總，不是未稅
+    總額)，要用 extract_grand_total 勾稽，不能當 extract_total。"""
     m = _CH03_GRAND_TOTAL_RE.search(text)
     return _ch25_num(m.group(1).replace(" ", "")) if m else None
 
@@ -2745,7 +2747,7 @@ def parse_ch03(text: str) -> Dict:
 register_supplier(
     "CH03", _CH03_SUPPLIER,
     detect_ch03, parse_ch03,
-    extract_total=_ch03_total,
+    extract_grand_total=_ch03_total,
     page_text=_ch03_pages,
 )
 
@@ -2803,7 +2805,7 @@ def _ch04_fmt_cbm(value) -> str:
 # 表頭欄名可能錯位 (新版多一欄「燃油附加費」、舊版多一個空白欄)，一律用
 # 欄名掃描定位，不依賴固定欄位索引。車牌欄 (新版才有) 沒有表頭文字，固定
 # 在兩個「備注」欄之後 1 欄。
-_CH04_A_COLS = ("日期", "始發地", "目的地", "名稱", "箱數", "雙數", "運費", "卸貨费", "接駁費", "燃油附加費")
+_CH04_A_COLS = ("日期", "始發地", "目的地", "名稱", "箱數", "雙數", "運費", "卸貨费", "接駁費", "燃油附加費", "總金額")
 
 
 def _ch04_a_header_cols(header_row: list):
@@ -2924,6 +2926,53 @@ def parse_ch04_a_sheets(book) -> List[Dict]:
         if parsed:
             groups.append(parsed)
     return groups
+
+
+def _ch04_a_sheet_total(rows: list) -> Optional[Dict]:
+    """格式 A 金額稽核：「合計（不含稅）」列的「總金額」欄 = 未稅總額，
+    「請款總金額合計」列 = 含稅總額 (未稅總額 + 稅金合計)。兩列都是帳單
+    自己算好的小計，用來跟程式擷取的費用明細加總互相勾稽。"""
+    cols = None
+    for row in rows:
+        found = _ch04_a_header_cols(row) if row else None
+        if found:
+            cols, _notes = found
+            break
+    if cols is None:
+        return None
+    total_col = cols.get("總金額")
+    total = grand_total = None
+    for row in rows:
+        if not row:
+            continue
+        first = str(row[0] or "").strip()
+        if "請款" in first and "合計" in first:
+            for val in row[1:]:
+                num = _ch25_num(val)
+                if num:
+                    grand_total = num
+                    break
+        elif first.startswith("合計") and total_col is not None:
+            total = _ch25_num(_ch26_cell(row, total_col))
+    if total is None and grand_total is None:
+        return None
+    return {"invoice_no": None, "total": total, "grand_total": grand_total}
+
+
+def ch04_sheet_totals(book) -> List[Dict]:
+    fmt = detect_ch04_format(book)
+    if fmt == "B":
+        return _ch04_b_sheet_totals(book)
+    if fmt == "C":
+        return ch04_c_sheet_totals(book)
+    if fmt != "A":
+        return []
+    totals = []
+    for _name, rows in book.sheets:
+        t = _ch04_a_sheet_total(rows)
+        if t:
+            totals.append(t)
+    return totals
 
 
 # ---- 格式 B：進口運輸&代墊賬單 ----------------------------------------
@@ -3139,6 +3188,37 @@ def parse_ch04_b_sheets(book) -> List[Dict]:
     return groups
 
 
+def _ch04_b_sheet_totals(book) -> List[Dict]:
+    """格式 B 金額稽核：同一個工作號可能分散在好幾張「總表」(運輸費換單費
+    總表/代墊費（換單費港區費）/代墊費（港雜費 6%）…，各自一個獨立費用
+    類別)，每張總表自己有一欄「小計」(含稅)。同一工作號把所有總表的
+    「小計」加總，才是這個工作號的含稅總額，拿來跟明細加總互相勾稽。"""
+    totals: Dict[str, float] = {}
+    for _name, rows in book.sheets:
+        if not _ch04_b_is_total_sheet(rows):
+            continue
+        header_idx = next((i for i, r in enumerate(rows) if r and str(r[0] or "").strip() == "工作号"), None)
+        if header_idx is None:
+            continue
+        header = rows[header_idx]
+        job_idx = next((idx for idx, v in enumerate(header) if str(v or "").strip() == "工作号"), None)
+        # 「每個工作號的合計」欄名不固定：「小計（CNY）」「小計」或「合計（未稅）」
+        # (有的版本這個費用類別本身沒有稅額欄，未稅金額就是合計)，一律用欄名
+        # 掃描定位 (不要用固定欄數)。
+        sub_idx = next((idx for idx, v in enumerate(header)
+                         if any(kw in str(v or "") for kw in ("小計", "小计", "合計", "合计"))), None)
+        if job_idx is None or sub_idx is None:
+            continue
+        for row in rows[header_idx + 1:]:
+            job = _ch26_cell(row, job_idx)
+            sub = _ch25_num(_ch26_cell(row, sub_idx))
+            if not job or sub is None:
+                continue
+            key = str(job).strip()
+            totals[key] = totals.get(key, 0.0) + sub
+    return [{"invoice_no": job, "grand_total": round(value, 2)} for job, value in totals.items()]
+
+
 # ---- 格式 C：上高出口請款明細 ------------------------------------------
 # 只轉「上高」工作表。序號/裝貨日期/車牌號碼/起運地/目的地/報價/超兩地
 # 卸貨/稅額/排櫃單號是整個車次的合併儲存格 (只在車次第 1 列有值)；
@@ -3226,6 +3306,43 @@ def _ch04_c_parse_rows(rows: list) -> List[Dict]:
     return items
 
 
+def _ch04_c_sheet_total_rows(rows: list) -> List[Tuple[Optional[str], float]]:
+    """格式 C 每個車次的「請款運費」欄 = 報價 + 超兩地卸貨 + 稅額 (含稅
+    總額)，帳單自己算好的，用來跟程式擷取的費用明細加總互相勾稽。"""
+    header_idx = next((i for i, r in enumerate(rows) if r and str(r[0] or "").strip() == "序號"), None)
+    if header_idx is None:
+        return []
+    entries: List[Tuple[Optional[str], float]] = []
+    block_inv = None
+    block_total = None
+    for row in rows[header_idx + 1:]:
+        if not row or all(v in (None, "") for v in row):
+            continue
+        seq = row[0]
+        if isinstance(seq, (int, float)):
+            if block_total is not None:
+                entries.append((block_inv, block_total))
+            inv_raw = _ch26_cell(row, 17) if len(row) > 17 else None
+            block_inv = re.sub(r"\s+", "", str(inv_raw)) if inv_raw not in (None, "") else None
+            block_total = _ch25_num(_ch26_cell(row, 9))
+    if block_total is not None:
+        entries.append((block_inv, block_total))
+    return entries
+
+
+def ch04_c_sheet_totals(book) -> List[Dict]:
+    totals: Dict[str, float] = {}
+    for name, rows in book.sheets:
+        if "上高" not in name:
+            continue
+        for inv, total in _ch04_c_sheet_total_rows(rows):
+            if total is None:
+                continue
+            key = inv or "N/A"
+            totals[key] = totals.get(key, 0.0) + total
+    return [{"invoice_no": key, "grand_total": round(value, 2)} for key, value in totals.items()]
+
+
 def parse_ch04_c_sheets(book) -> List[Dict]:
     for name, rows in book.sheets:
         if "上高" not in name:
@@ -3258,7 +3375,7 @@ def parse_ch04_sheets(book) -> List[Dict]:
 register_supplier(
     "CH04", _CH04_SUPPLIER_DEFAULT,
     detect_ch04, None,
-    sheet_parse=parse_ch04_sheets,
+    sheet_parse=parse_ch04_sheets, sheet_totals=ch04_sheet_totals,
 )
 
 
@@ -3281,6 +3398,15 @@ _CH05H_ETA_RE = re.compile(r"ETA:\s*(?P<y>\d{4})\.(?P<m>\d{1,2})\.(?P<d>\d{1,2})
 _CH05H_ITEM_RE = re.compile(
     r"^(?P<item>[A-Z][A-Z0-9 .'\-]*?)\s+[\d.]+\s+[\d.]+\s+HKD\s+(?P<amount>[\d.]+)\s",
     re.MULTILINE)
+# "Electronic Release Order"／"Equipment Maintenance Charge" 這兩個項目名稱
+# 是大小寫混合字，跟它們自己那欄固定 Q'TY「1.000」在 PDF 裡會疊字，
+# pdfplumber 讀出來變成「Ord1e.r000」「1C.h0a0r0ge」這種英數混雜的亂碼，
+# 不符合上面全大寫的 _CH05H_ITEM_RE，整筆漏抓 (2026-12-31 依
+# 2025.02~2025.09 多份樣本驗證過，亂碼內容每次都一樣，金額固定 50.00)
+_CH05H_GARBLED_ITEMS = [
+    (re.compile(r"Electronic Release Ord1e\.r000\s+(?P<amount>[\d.]+)\s+HKD"), "Electronic Release Order"),
+    (re.compile(r"Equipment Maintenance 1C\.h0a0r0ge\s+(?P<amount>[\d.]+)\s+HKD"), "Equipment Maintenance Charge"),
+]
 
 
 def detect_ch05_hkd(text: str) -> bool:
@@ -3323,6 +3449,12 @@ def parse_ch05_hkd(text: str) -> Dict:
         if amount is None:
             continue
         items.append({"description": m.group("item").strip(), "amount": round(amount, 2), "vat": None})
+    for pattern, label in _CH05H_GARBLED_ITEMS:
+        gm = pattern.search(text)
+        if gm:
+            amount = _ch25_num(gm.group("amount"))
+            if amount is not None:
+                items.append({"description": label, "amount": round(amount, 2), "vat": None})
     return {"header": header, "items": items}
 
 
@@ -3443,10 +3575,18 @@ _CH05U_F2_LABELS = {
     "OCEANFREIGHTCHARGECFS": "OCEAN FREIGHT CHARGE CFS",
     "THC&LOCALCHARGESATPODCFS": "THC& LOCAL CHARGES AT POD CFS",
     "THC&LOCALCHARGESATPOLCFS": "THC& LOCAL CHARGES AT POL CFS",
+    # 沒有另外收 THC 時，這兩個費用就不帶 "THC&" 前綴 (2026-12-31 樣本「普愛-
+    # INVOICE PRIME 2038」)
+    "LOCALCHARGESATPOLCFS": "LOCAL CHARGES AT POL CFS",
+    "LOCALCHARGESATPODCFS": "LOCAL CHARGES AT POD CFS",
     "DOCFEE": "DOC FEE",
     "CUSTOMS": "CUSTOMS",
     "INSPECTION": "INSPECTION",
     "TRUCKING": "TRUCKING",
+    # 併櫃 (CFS) 版面以外的另一種精簡費用名稱 (2026-12-31 樣本「PRIME ASIA
+    # INVOICE 202608SEA2607029」)
+    "POLCFSFEE": "POL CFS FEE",
+    "POLDOCFEE": "POL DOC FEE",
 }
 # 這份 PDF 字型把英文詞組間距壓成 0，pdfplumber 讀出來黏在一起；已知的船名/
 # 出貨方/港口照常見寫法補回空白 (只有這些值時用，不是通用規則)
@@ -3455,6 +3595,10 @@ _CH05U_F2_KNOWN_FIX = {
     "STARSHIPDRACOV.2501N": "STARSHIP DRACO V.2501N",
     "HOCHIMINH(VIETNAM)": "HOCHIMINH (VIETNAM)",
     "HONGKONG(CHINA)": "HONG KONG(CHINA)",
+    # SHIP TO 欄跨兩行 (公司名 + C/O 代收單位)，字型間距壓成 0 那份連公司名
+    # 本身也黏在一起 (2026-12-31 樣本「2025年2月裕祥退運」)
+    "PRIMEASIALEATHERCORPORATIONTAIWANBRANCH C/OYUEYUENLOGISTICSLIMITED":
+        "PRIME ASIA LEATHER CORPORATION TAIWAN BRANCH C/O YUE YUEN LOGISTICS LIMITED",
 }
 
 _CH05U_F2_INVNO_RE = re.compile(r"INVOICE\s*NO\.?\s+(\S+)")
@@ -3468,11 +3612,24 @@ _CH05U_F2_PKGS_RE = re.compile(r"NO\.?\s*OFPKGS:\s*(\S+)")
 _CH05U_F2_KGS_RE = re.compile(r"KGS/LBS\(G\):\s*(\S+)")
 _CH05U_F2_CNTR_RE = re.compile(r"CNTR\.?\s*COUNT:\s*(\S+)")
 _CH05U_F2_CUSTREF_RE = re.compile(r"CUST\.?\s*REF\.?\s*NO\.?[ \t]*(\S*)")
-_CH05U_F2_TOTAL_RE = re.compile(r"TOTALAMOUNT\s*US\$?\s*([\d.]+)")
+_CH05U_F2_TOTAL_RE = re.compile(r"TOTAL\s*AMOUNT\s*US\$?\s*([\d.]+)")
+# SHIP TO 欄 (收貨/對帳客戶)：標籤跟公司名各自一行，公司名可能跨 1~2 行
+# (第 2 行通常是 C/O 代收單位)，下一欄固定是 "POL/ETD:" (2026-12-31)
+_CH05U_F2_SHIPTO_RE = re.compile(r"SHIP\s*TO\s*\n(?P<consignee>.+?)\nPOL\s*/\s*ETD", re.S)
 
 
 def _ch05u_f2_fix(value: str) -> str:
     return _CH05U_F2_KNOWN_FIX.get(value.upper(), value)
+
+
+def _ch05u_f2_consignee(text: str) -> str:
+    m = _CH05U_F2_SHIPTO_RE.search(text)
+    if not m:
+        return "N/A"
+    lines = [l.strip() for l in m.group("consignee").splitlines() if l.strip()]
+    if not lines:
+        return "N/A"
+    return _ch05u_f2_fix(" ".join(lines))
 
 
 def _ch05u_f2_num_unit(value: Optional[str]) -> Optional[str]:
@@ -3530,6 +3687,7 @@ def _ch05u_f2_parse(text: str) -> Dict:
         arrive_date=(_format_date_en(pod_m.group("d"), pod_m.group("mo"), pod_m.group("y"))
                      if pod_m else "N/A"),
         bl_no=bl_m.group(1).strip() if bl_m else "N/A",
+        consignee=_ch05u_f2_consignee(text),
         port_of_loading=_ch05u_f2_fix(pol_m.group("pol").strip()) if pol_m else "N/A",
         port_of_discharge=_ch05u_f2_fix(pod_m.group("pod").strip()) if pod_m else "N/A",
         volume=" / ".join(vol_parts) if vol_parts else "N/A",
@@ -3658,27 +3816,67 @@ def _ch05u_f3_sheet_kind(rows: List[list]) -> Optional[str]:
 def _ch05u_f3_header_row(rows: List[list]):
     for i, row in enumerate(rows):
         cells = [str(c).strip() if c not in (None, "") else "" for c in row]
-        if "OCEAN FREIGHT" in cells and ("FILE NO." in cells or "Invoice NO." in cells):
+        has_id_col = "FILE NO." in cells or "Invoice NO." in cells
+        # 某些月份把「海運費」「當地費用」拆成兩張獨立的 STATEMENT+INVOICE
+        # (工作表名稱結尾帶 "(OF)"／"(LC)")，各自的表頭只剩一欄籠統的
+        # "Amount"／"D/R Amount"，不是 OCEAN FREIGHT/LOCAL CHARGES 兩欄並存
+        # (2026-12-31 樣本「2026.03華泓進口運輸賬單」)。下面
+        # _ch05u_f3_statement_items() 依工作表名稱判斷這筆籠統金額要標成
+        # 哪一種費用。
+        if has_id_col and any(c in cells for c in
+                               ("OCEAN FREIGHT", "LOCAL CHARGES", "Amount", "D/R Amount")):
             return i, cells
     return None, None
+
+
+# 工作表名稱結尾的括號標籤 -> 費用名稱。"OF"＝OCEAN FREIGHT、"LC" 開頭
+# (含 "LC-差額" 這種帶備註的寫法) ＝LOCAL CHARGES；其餘 (例如「機器設備」)
+# 直接照工作表名稱原文，不用猜 (2026-12-31 使用者規定：這種籠統欄位其實是
+# 好幾項費用加總，標成單一精確費用名稱反而失真，照工作表名稱標最接近
+# 原帳單本身的分類)
+_CH05U_F3_SHEET_TAG_RE = re.compile(r"[(（]([^()（）]+)[)）]")
+
+
+def _ch05u_f3_sheet_label(name: str) -> str:
+    m = _CH05U_F3_SHEET_TAG_RE.search(name or "")
+    if not m:
+        return "OCEAN FREIGHT"
+    tag = m.group(1).strip()
+    tag_upper = tag.upper()
+    if tag_upper == "OF" or tag_upper.startswith("OF-") or tag_upper.startswith("OF "):
+        return "OCEAN FREIGHT"
+    if tag_upper == "LC" or tag_upper.startswith("LC-") or tag_upper.startswith("LC "):
+        return "LOCAL CHARGES"
+    return tag
 
 
 def _ch05u_f3_invoice_meta(rows: List[list]):
     invoice_no, invoice_date = "N/A", "N/A"
     for row in rows[:10]:
-        for cell in row:
+        for i, cell in enumerate(row):
             if not isinstance(cell, str):
                 continue
             m = re.search(r"INVOICE NO\.?:\s*(\S+)", cell, re.I)
             if m:
                 invoice_no = m.group(1).strip()
+            elif re.fullmatch(r"INVOICE NO\.?:\s*", cell, re.I):
+                # 標籤跟值分開兩個儲存格 (有些月份的合併儲存格拆法不同，
+                # 2026-12-31 樣本「2026.03華泓進口運輸賬單」INV1 工作表)
+                nxt = row[i + 1] if i + 1 < len(row) else None
+                if isinstance(nxt, str) and nxt.strip():
+                    invoice_no = nxt.strip()
             m2 = re.search(r"Date:\s*(\d{4})\.(\d{1,2})\.(\d{1,2})", cell)
             if m2:
                 invoice_date = _format_date_en(m2.group(3), m2.group(2), m2.group(1))
+            elif re.fullmatch(r"Date:\s*", cell, re.I):
+                nxt = row[i + 1] if i + 1 < len(row) else None
+                m3 = re.match(r"(\d{4})\.(\d{1,2})\.(\d{1,2})", nxt.strip()) if isinstance(nxt, str) else None
+                if m3:
+                    invoice_date = _format_date_en(m3.group(3), m3.group(2), m3.group(1))
     return invoice_no, invoice_date
 
 
-def _ch05u_f3_statement_items(rows: List[list]) -> List[Dict]:
+def _ch05u_f3_statement_items(rows: List[list], sheet_name: str = "") -> List[Dict]:
     header_idx, cols = _ch05u_f3_header_row(rows)
     if header_idx is None:
         return []
@@ -3701,25 +3899,48 @@ def _ch05u_f3_statement_items(rows: List[list]) -> List[Dict]:
             "arrive_date": _ch0102_date(eta) or "N/A",
             "bl_no": str(bl).strip() if bl not in (None, "") else "N/A",
         }
-        ocean = _ch25_num(_ch26_cell(row, idx.get("OCEAN FREIGHT")))
-        local = _ch25_num(_ch26_cell(row, idx.get("LOCAL CHARGES")))
-        if ocean:
-            items.append({"description": "OCEAN FREIGHT", "amount": round(ocean, 2), "vat": None, **common})
-        if local:
-            items.append({"description": "LOCAL CHARGES", "amount": round(local, 2), "vat": None, **common})
+        has_ocean_col = "OCEAN FREIGHT" in idx
+        has_local_col = "LOCAL CHARGES" in idx
+        if has_ocean_col or has_local_col:
+            # 兩種費用各自有獨立欄位 (同一張 STATEMENT 裡並存)；DOC/HANDLING
+            # CHARGES 兩欄不是每個月都有值，但有值時也要各自轉一筆，否則跟
+            # 這一列自己的 D/R Amount (OCEAN+LOCAL+DOC+HANDLING 加總) 對不起來
+            # (2026-12-31 樣本「2026.04華泓進口運輸賬單」2150 工作表，DOC 欄
+            # 70.0 之前整筆漏算，金額稽核 TOTAL_NET_MISMATCH)
+            ocean = _ch25_num(_ch26_cell(row, idx.get("OCEAN FREIGHT")))
+            local = _ch25_num(_ch26_cell(row, idx.get("LOCAL CHARGES")))
+            doc = _ch25_num(_ch26_cell(row, idx.get("DOC")))
+            handling = _ch25_num(_ch26_cell(row, idx.get("HANDLING CHARGES")))
+            if ocean:
+                items.append({"description": "OCEAN FREIGHT", "amount": round(ocean, 2), "vat": None, **common})
+            if local:
+                items.append({"description": "LOCAL CHARGES", "amount": round(local, 2), "vat": None, **common})
+            if doc:
+                items.append({"description": "DOC FEE", "amount": round(doc, 2), "vat": None, **common})
+            if handling:
+                items.append({"description": "HANDLING CHARGES", "amount": round(handling, 2), "vat": None, **common})
+        else:
+            # 只有一欄籠統金額 ("Amount"／"D/R Amount")：這張 STATEMENT/INVOICE
+            # 本身只對應一種費用，依工作表名稱判斷 (見 _ch05u_f3_sheet_label())
+            amount = _ch25_num(_ch26_cell(row, idx.get("Amount", idx.get("D/R Amount"))))
+            if amount:
+                items.append({"description": _ch05u_f3_sheet_label(sheet_name),
+                             "amount": round(amount, 2), "vat": None, **common})
     return items
 
 
 def _ch05u_f3_excel(book) -> List[Dict]:
     groups = []
     pending_statement = None
-    for _, rows in book.sheets:
+    pending_name = ""
+    for name, rows in book.sheets:
         kind = _ch05u_f3_sheet_kind(rows)
         if kind == "statement":
             pending_statement = rows
+            pending_name = name
         elif kind == "invoice" and pending_statement is not None:
             invoice_no, invoice_date = _ch05u_f3_invoice_meta(rows)
-            items = _ch05u_f3_statement_items(pending_statement)
+            items = _ch05u_f3_statement_items(pending_statement, pending_name)
             if items:
                 header = _ch05u_default_header(
                     consignee=_CH05U_F3_CONSIGNEE, invoice_no=invoice_no, invoice_date=invoice_date,
@@ -3727,6 +3948,43 @@ def _ch05u_f3_excel(book) -> List[Dict]:
                 groups.append({"header": header, "items": items})
             pending_statement = None
     return groups
+
+
+# STATEMENT 表尾的合計列，各月寫法不一 (有沒有幣別字樣、冒號前後空格都不
+# 固定，2026-12-31 比對過 2024.12~2026.03 全部樣本)："**  TOTAL BALANCE
+# DUE TO HKD  : | 4276.37"／"**  TOTAL BALANCE DUE TO | 11193.13"／
+# "**  TOTAL BALANCE DUE TO: | 2961.38"
+_CH05U_F3_TOTAL_RE = re.compile(r"TOTAL BALANCE DUE TO\s*(?:[A-Z]{3})?\s*:?\s*\|\s*([\d.]+)", re.I)
+
+
+def _ch05u_f3_statement_total(rows: List[list]) -> Optional[float]:
+    for row in rows:
+        cells = [str(c).strip() for c in row if c not in (None, "")]
+        if not cells:
+            continue
+        joined = " | ".join(cells)
+        if "TOTAL BALANCE DUE" in joined.upper():
+            m = _CH05U_F3_TOTAL_RE.search(joined)
+            if m:
+                return _ch25_num(m.group(1))
+    return None
+
+
+def _ch05u_f3_sheet_totals(book) -> List[Dict]:
+    """每張 STATEMENT 自己的合計列，對應配對的 INVOICE 發票號碼各自勾稽
+    (一張 STATEMENT 只配一張 INVOICE，見 _ch05u_f3_excel())。"""
+    totals = []
+    pending_total = None
+    for _, rows in book.sheets:
+        kind = _ch05u_f3_sheet_kind(rows)
+        if kind == "statement":
+            pending_total = _ch05u_f3_statement_total(rows)
+        elif kind == "invoice" and pending_total is not None:
+            invoice_no, _ = _ch05u_f3_invoice_meta(rows)
+            if invoice_no != "N/A":
+                totals.append({"invoice_no": invoice_no, "total": pending_total})
+            pending_total = None
+    return totals
 
 
 def parse_ch05_usd_sheets(book) -> List[Dict]:
@@ -3738,11 +3996,20 @@ def parse_ch05_usd_sheets(book) -> List[Dict]:
     return groups
 
 
+def _ch05u_sheet_totals(book) -> List[Dict]:
+    # 格式 1 (請款明細匯總表 Excel) 沒有獨立的合計列可以逐張發票勾稽 (表尾
+    # 合計是「整張工作表好幾張發票」的加總，不是單張發票的總額)，暫不稽核。
+    if any(_ch05u_f3_sheet_kind(rows) == "statement" for _, rows in book.sheets):
+        return _ch05u_f3_sheet_totals(book)
+    return []
+
+
 register_supplier(
     "CH05_USD", _CH05U_SUPPLIER,
     detect_ch05_usd, parse_ch05_usd,
     extract_total=_ch05u_total,
     sheet_parse=parse_ch05_usd_sheets,
+    sheet_totals=_ch05u_sheet_totals,
 )
 
 

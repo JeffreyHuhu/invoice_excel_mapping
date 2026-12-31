@@ -3310,7 +3310,13 @@ def _group_rows_by_invoice(rows: List[Dict], supplier_key: Optional[str] = None)
     reopen_count: Dict[tuple, int] = {}
     for row in rows:
         inv_no = normalize_value(row.get("invoice_no"))
-        if supplier_key == "MOL" and _mol_is_draft_series(inv_no):
+        if supplier_key == "CH03":
+            # CH03 (荣庆) 一份 PDF 是一份整月請款明細，只有一個合計金額可以
+            # 勾稽；少數品項已經開立發票時 invoice_no 會跟其他列不同，不能
+            # 因此被拆成另一組「沒有總額可比對」(NO_TOTAL_AUDIT)，整份都用
+            # 同一組 (跟 validate_extraction() 比對稽核結果時的強制 key 一致)。
+            inv_no = "__CH03_ALL__"
+        elif supplier_key == "MOL" and _mol_is_draft_series(inv_no):
             raw_order = normalize_value(row.get("order_no"))
             is_summary_row = raw_order in ("N/A", "", None)
             if is_summary_row:

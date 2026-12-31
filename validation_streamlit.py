@@ -79,10 +79,15 @@ REQUIRED_HEADER_FIELDS = ("invoice_date", "invoice_no", "supplier", "consignee")
 # CH28 超捷 (原 CH03，2026-12-27 改代號)：空運请款明细/费用确认书本身沒有發票
 # 字軌 (使用者 CH28_Claude_Code_修改說明.md 確認："INVOICE NO | N/A")，INVOICE
 # NO 填 N/A 是帳單本來就沒有，不是抓錯，缺值降為 WARN (2026-12-02)。
+# CH04 中資富華：格式 A (成品鞋運輸對帳單) 整份帳單本身沒有發票號碼欄位；
+# 格式 C (上高出口請款明細) 只有檔案第 1 個車次可能有「運費請款發票號碼」，
+# 其餘車次固定 N/A (suppliers_china_streamlit.py 的 _ch04_c_finish_block 說明)。
+# 兩種都是帳單本來就沒有字軌，不是抓錯，缺值降為 WARN (2026-12-31)。
 SUPPLIER_WARN_ONLY_HEADER_FIELDS = {"VINH_HUNG_LONG": {"invoice_no"}, "APL_VN": {"invoice_no"},
                                      "NGUYEN_HUONG": {"invoice_no"},
                                      "ORIENTAL_MULTIMODAL": {"consignee"},
-                                     "CH28": {"invoice_no"}}
+                                     "CH28": {"invoice_no"},
+                                     "CH04": {"invoice_no"}}
 
 # 個別供應商另外的必要欄位 (使用者在答案 Excel 提示列標「(必要)」的欄位)：
 # {供應商: {欄位: 缺值時的等級}}。"container_no" 只在整櫃 (材積是「數量X櫃型」) 時才必要。
@@ -185,10 +190,28 @@ KNOWN_SOURCE_ISSUES: Dict[str, Dict[Tuple[str, str], Tuple[str, Optional[Union[s
     # 沿用 header["invoice_no"]；原帳單抬頭本身沒有任何「No:」字軌可抓時，這兩種
     # 列就會是 None/N/A，不是擷取錯誤 (使用者 2026-11-21 確認，THANG/POUSUNG 對
     # 帳表皆適用)。只限這兩種列真的抓不到值時才算，一般明細列仍逐列檢查。
+    # 荣庆 (CH03) 請款明細逐筆品項的「請款發票號碼」欄，只有在該筆貨已經
+    # 開立正式發票時才會填號碼 (一長串數字)，大多數品項本身就是空白 (使用者
+    # 2026-12-31 確認，比照 INDOPROSTIME 的 B/L NO. 前例)。只限抓不到值時才算。
+    "CH03": {
+        ("invoice_no", "MISSING_REQUIRED"): ("CH03 原帳單大多數品項尚未開立發票，發票號碼欄本身空白", None),
+    },
     "CONG_THANH": {
         ("invoice_no", "MISSING_REQUIRED"): (
             "CONG THANH 對帳單的 VAT 彙總列或對帳單層級調整列，原帳單抬頭本身沒有發票號碼",
             {"None", "N/A", ""}),
+    },
+    # CH05_USD 格式 1「請款明細匯總表/發票明細表」PDF (parse_ch05_usd ->
+    # _ch05u_f1_pdf_parse)：整份只是發票日期/BL#/發票號碼/金額的清單，
+    # 連費用項目名稱欄都沒有 (description 固定填 "發票金額"，不是帳單原文)，
+    # 不是逐筆明細的正式發票，原帳單本身沒有客戶/集團公司名稱欄位可抓
+    # (使用者 2026-12-31 確認：先查證過這個版型真的沒有費用項目名稱欄，
+    # 才能判定它跟一般發票不同)。Excel 版 (_ch05u_f1_excel_sheet) 用工作表
+    # 名稱頂替 consignee，不受影響；只有 PDF 版才會缺這個值。
+    "CH05_USD": {
+        ("consignee", "MISSING_REQUIRED"): (
+            "CH05 請款明細匯總表/發票明細表原帳單只是發票金額清單，沒有費用項目名稱欄，也沒有客戶名稱欄位",
+            {"N/A", "None", ""}),
     },
 }
 # INDO PROSTIME EXPRESS (ID16) 與 TRANSPORT (ID07) 是兩個供應商 (使用者 2026-11-01 要求分開)。
@@ -621,7 +644,10 @@ def validate_extraction(
             audit_by_invoice[group_key] = ar
             continue
         key = normalize_value(ar.get("invoice_no"))
-        if supplier_key == "MOL" and _mol_is_draft_series(key):
+        if supplier_key == "CH03":
+            # 跟 _group_rows_by_invoice() 的強制分組 key 保持一致 (見該處說明)
+            key = "__CH03_ALL__"
+        elif supplier_key == "MOL" and _mol_is_draft_series(key):
             order = normalize_value(ar.get("order_no"))
             if order not in ("N/A", "", None):
                 key = f"{key}#{order}"
