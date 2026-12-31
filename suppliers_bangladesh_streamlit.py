@@ -833,17 +833,35 @@ def _bd05_fuzzy_known_prefix(value: Optional[str]) -> Optional[str]:
 _BD05_ITEM_RE = re.compile(
     # 櫃型前的引號跟數字之間 OCR 偶爾多一個空格 (例如 "1X20 'GP")，O/F、THC
     # 這兩項金額通常最大，漏掉會讓金額稽核差很多：引號前的 \s* 要容忍這個空格。
+    # 混櫃 (一個 40呎 + 一個 20呎) 的數量寫成 "1X(40'+20')"，跟單一櫃型格式
+    # 不同，要另外比對，否則這張發票大部分品項都漏抓。
+    # 幣別符號 "US$" 偶爾被 OCR 讀成其他字母 (例如 "USt.")：不要求一定要
+    # 比對到 USD/US$ 字樣，改成容忍字母/符號雜訊 (含底線 "_")，但 price/amt
+    # 一定要以數字開頭 (不能只比對到單獨一個句點或逗號)，避免比對到雜訊
+    # 裡的亂碼。數量 "1 SET" 的「1」偶爾被 OCR 看成 "!" 或 "|"，SET 格式也
+    # 要容忍。
     r"^(?P<desc>.+?)\s+"
-    r"(?P<qty>[\di\[]+\s*X\s*\d{1,3}\s*[\"'\u2019]?[A-Z]{0,4}|MINI|[\di]+\s*SET|[\d.,]+\s*[\"'\u2019]?\s*[A-Z]+)\s*"
-    r"[-~*=—|:.sS«»]*\s*(?:USD|US\$)\s*[-~*=—|:.sS«»]*\s*(?P<price>[\d.,]+)\s*[|]?\s+(?P<amt>[\d.,]+)",
+    r"(?P<qty>[\di\[]+\s*X\s*\(\d{1,3}[\"'\u2019]?\+\d{1,3}[\"'\u2019]?\)"
+    r"|[\di\[]+\s*X\s*\d{1,3}\s*[\"'\u2019]?[A-Z]{0,4}|MINI|[\di!|]+\s*SET|[\d.,]+\s*[\"'\u2019]?\s*[A-Z]+)\s*"
+    r"[A-Za-z$.,:=\-~*—|«»_\s]{0,20}?(?P<price>\d[\d.,]*)\s*[|]?\s+(?P<amt>\d[\d.,]*)",
     re.IGNORECASE)
 
 _BD05_TAX_DESC_RE = re.compile(r"^7\.5\s*%\s*(TAX|VAT)$", re.IGNORECASE)
 
 
+_BD05_COMMA_DECIMAL_RE = re.compile(r"^([\d,]*\d),(\d{2})$")
+
+
 def _bd05_num(value: Optional[str]) -> Optional[float]:
+    """數值字串轉 float。OCR 有時把小數點讀成逗號 (例如 "9.00" 讀成
+    "9,00")：字串裡沒有句點、結尾逗號後剛好 2 位數字時，改當小數點處理，
+    不然 "9,00" 會被去逗號誤讀成 900。"""
     if not value:
         return None
+    if "." not in value:
+        m = _BD05_COMMA_DECIMAL_RE.match(value)
+        if m:
+            value = m.group(1).replace(",", "") + "." + m.group(2)
     try:
         return float(value.replace(",", ""))
     except ValueError:
@@ -862,6 +880,11 @@ def _bd05_items(main_text: str) -> List[Dict]:
     另外處理：amount=None，金額放進 vat (CLAUDE.md VAT 分類第 2 種)。"""
     items: List[Dict] = []
     for line in main_text.split("\n"):
+        # 放寬幣別符號雜訊比對後，寄件地址等雜訊行 (含中文、沒有任何
+        # "US" 字樣) 偶爾會被誤認成品項；品項列一定有 US$/USD/USS 之類
+        # 字樣，沒有「US」就先排除，不進regex比對。
+        if "US" not in line.upper():
+            continue
         m = _BD05_ITEM_RE.match(line.strip())
         if not m:
             continue
@@ -889,6 +912,13 @@ _BD05_CNEE_COMMA_RE = re.compile(r"CNEE\s*:\s*(.+?,)", re.IGNORECASE)
 # CLOSING 跟逗號都沒印在同一行時 (常見版型：CNEE 這一行只有公司名稱，換行
 # 接 VSL/VOY/LINE)，退回抓到這一行結尾。
 _BD05_CNEE_EOL_RE = re.compile(r"CNEE\s*:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
+# 冒號偶爾被 OCR 整個漏掉、換成其他符號 (例如 ">")：colon 放寬成選填。
+# 真的沒有值 (下一行直接接 VSL/VOY/LINE、(CBM)、P'KGS 等欄位標籤) 時，
+# _BD05_CNEE_NEXTFIELD_RE 擋下來，不要把下一欄位的標籤誤當成公司名稱。
+_BD05_CNEE_LOOSE_RE = re.compile(r"CNEE\s*[:>]?\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
+_BD05_CNEE_NEXTFIELD_RE = re.compile(
+    r"^\(?(VSL|VOY|ITEM|CBM|KGS|P'?KGS|CNTR|ON\s*BOARD|MESSR|FILE|HB\s*/?\s*L|S\s*/\s*O|POL|DEST)\b",
+    re.IGNORECASE)
 # VSL 常被 OCR 讀成 VSI (L/I 混淆)、"/" 讀成 "."：分隔符放寬。
 _BD05_VESSEL_STOP_RE = re.compile(r"[VY]S[IL]\.?\s*/?\s*VOY\s*/?\s*LINE\s*:\s*(.+?)\s*\(Normal\)", re.IGNORECASE)
 _BD05_VESSEL_SALES_RE = re.compile(r"[VY]S[IL]\.?\s*/?\s*VOY\s*/?\s*LINE\s*:\s*(.+?)\s+Sales", re.IGNORECASE)
@@ -943,7 +973,15 @@ def _bd05_cnee(main_text: str) -> Optional[str]:
     if m:
         return m.group(1).strip()
     m = _BD05_CNEE_EOL_RE.search(main_text)
-    return _bd05_trim_noise(m.group(1).strip()) if m else None
+    if m:
+        return _bd05_trim_noise(m.group(1).strip())
+    m = _BD05_CNEE_LOOSE_RE.search(main_text)
+    if m:
+        value = _bd05_trim_noise(m.group(1).strip())
+        value = re.sub(r"^[^A-Za-z(]+", "", value)
+        if value and not _BD05_CNEE_NEXTFIELD_RE.match(value):
+            return value
+    return None
 
 
 def _bd05_vessel(main_text: str) -> Optional[str]:
@@ -998,12 +1036,15 @@ def _bd05_extract_grand_total(text: str) -> Optional[float]:
     (不含稅) + 7.5% TAX/VAT 加總 = 這個值 (CLAUDE.md VAT 分類第 2 種)。
     先試品項表裁切重 OCR 的文字 (items_text)：這段比整頁 OCR (main_text) 乾淨，
     合計列通常跟著品項列印在裁切範圍內；裁切沒印到合計列才退回整頁文字。"""
+    # 不要在 CNTR NO 之前截斷：少數版面 (右欄 PREPAID AMT 的 OCR 閱讀順序
+    # 跑到簽名/註腳後面) 真正的合計列反而印在 CNTR NO 之後，截斷會抓到
+    # 品項列自己的金額當合計 (2026-12-31 樣本)。簽名/註腳本身不會出現
+    # "US$/USS 金額" 這種格式，不截斷也不會誤抓。
     main_text = text.split("\n[[MESSR]]\n", 1)[0].split("\n[[ITEMS]]\n", 1)[0]
     items_text = text.split("\n[[ITEMS]]\n", 1)[1] if "\n[[ITEMS]]\n" in text else None
     for candidate in (items_text, main_text):
         if not candidate:
             continue
-        candidate = re.split(r"CNTR\s*NO", candidate, maxsplit=1, flags=re.IGNORECASE)[0]
         matches = _BD05_GRAND_TOTAL_RE.findall(candidate)
         if matches:
             return _bd05_num(matches[-1])
