@@ -3801,7 +3801,10 @@ def _ch06_cols(header_row: list) -> Dict[str, object]:
             cols["cbm"] = idx
         elif _ch06_norm(name) in ("费用合计", "費用合計", "费用合計", "費用合计"):
             cols["total"] = idx
-        elif name.endswith("費") or name.endswith("费"):
+        elif name.endswith("費") or name.endswith("费") or name == "改文件":
+            # "改文件" (改文件費，省略「費」字) 是收費項目，欄名沒有「費/费」
+            # 字尾，加 KEY WORD 補進去 (2026-12-31 裕祥10月樣本：漏算這欄導致
+            # 費用加總比帳單未稅總額少、誤判金額稽核不一致)
             cols["fees"].append((idx, name))
     return cols
 
@@ -3848,7 +3851,7 @@ def _ch06_vol_piece(row: list, cols: Dict[str, object]) -> Optional[str]:
     return " / ".join(parts) if parts else None
 
 
-def _ch06_parse_sheet(rows: List[list]) -> Optional[Dict]:
+def _ch06_parse_sheet(rows: List[list], sheet_name: str) -> Optional[Dict]:
     header_idx = _ch06_find_header(rows)
     if header_idx is None:
         return None
@@ -3901,7 +3904,7 @@ def _ch06_parse_sheet(rows: List[list]) -> Optional[Dict]:
                     "order_no": ", ".join(cur["order_parts"]) if cur["order_parts"] else "N/A",
                     "onboard_date": _ch0102_date(cur["date"]) or "N/A",
                     "volume": "; ".join(cur["vol_parts"]) if cur["vol_parts"] else "N/A",
-                    "vessel": cur["vessel"],
+                    "vessel": cur["vessel"], "_vt_sheet": sheet_name,
                 }
                 items.append(item)
                 cur["refs"].append(item)
@@ -3918,6 +3921,26 @@ def _ch06_parse_sheet(rows: List[list]) -> Optional[Dict]:
             for item in cur["refs"]:
                 item["order_no"] = new_order
                 item["volume"] = new_vol
+            # 續列本身也有費用欄位值時 (金額已算進這張發票的费用合计，只是
+            # 拆開印在續列，例如同一個 Ref# 分兩批入倉各自計費、或另外加一筆
+            # 報關費)：另外生出一筆費用列，不能只併入 Order No/材積就漏掉
+            # 金額 (2026-12-31 裕祥11月/2月樣本回報「低」才查出：費用加總
+            # 比帳單未稅總額少)
+            row_desc = (str(desc_val).strip() if isinstance(desc_val, str) and desc_val.strip()
+                        else cur["desc"])
+            for fidx, fname in cols["fees"]:
+                amount = _ch25_num(_ch26_cell(row, fidx))
+                if not amount:
+                    continue
+                item = {
+                    "invoice_date": invoice_date, "invoice_no": invoice_no,
+                    "description": f"{fname}（{row_desc}）" if row_desc else fname,
+                    "amount": round(amount, 2), "vat": None,
+                    "order_no": new_order, "onboard_date": _ch0102_date(cur["date"]) or "N/A",
+                    "volume": new_vol, "vessel": cur["vessel"], "_vt_sheet": sheet_name,
+                }
+                items.append(item)
+                cur["refs"].append(item)
             continue
 
         # 附加列：A 欄空白、B 欄文字、费用合计有數字 (例「DHL14票…」月結附加費)
@@ -3930,6 +3953,7 @@ def _ch06_parse_sheet(rows: List[list]) -> Optional[Dict]:
                     "invoice_date": invoice_date, "invoice_no": invoice_no,
                     "description": b_val.strip(), "amount": round(amount, 2), "vat": None,
                     "order_no": "N/A", "onboard_date": "N/A", "volume": "N/A", "vessel": "N/A",
+                    "_vt_sheet": sheet_name,
                 })
 
     if not items:
@@ -3939,8 +3963,8 @@ def _ch06_parse_sheet(rows: List[list]) -> Optional[Dict]:
 
 def parse_ch06_sheets(book) -> List[Dict]:
     groups = []
-    for _, rows in book.sheets:
-        parsed = _ch06_parse_sheet(rows)
+    for name, rows in book.sheets:
+        parsed = _ch06_parse_sheet(rows, name)
         if parsed:
             groups.append(parsed)
     return groups
@@ -3959,13 +3983,21 @@ def _ch06_sheet_total(rows: List[list]) -> Optional[float]:
 
 
 def ch06_sheet_totals(book) -> List[Dict]:
+    """每張工作表 = 1 張獨立發票 (各自的發票號碼、各自的 TOTAL)，一定要帶
+    "invoice_no" + "sheet" 兩個鍵，稽核才會各自比對「這張工作表自己的
+    items vs 自己的 TOTAL」。全部填 invoice_no=None 會被
+    audit_invoice_totals() 當成「整份檔案合計」，拿全部工作表的 items 加總
+    去比對最後一次迴圈留下的那張總額，巨額誤判不一致 (2026-12-31 CH06
+    裕祥10月等樣本回報「低」才查出)。"""
     entries = []
     for name, rows in book.sheets:
-        if _ch06_find_header(rows) is None:
+        header_idx = _ch06_find_header(rows)
+        if header_idx is None:
             continue  # 「總單」「月結單」等沒有費用表的工作表不查核
         total = _ch06_sheet_total(rows)
         if total:
-            entries.append({"invoice_no": None, "sheet": name, "total": total})
+            invoice_no, _, _ = _ch06_header_meta(rows, header_idx)
+            entries.append({"invoice_no": invoice_no, "sheet": name, "total": total})
     return entries
 
 
