@@ -97,15 +97,20 @@ REQUIRED_HEADER_FIELDS = ("invoice_date", "invoice_no", "supplier", "consignee")
 # streamlit.py 的 _ch10_default_header)。帳單本來就沒有字軌，不是抓錯，
 # 缺值降為 WARN (2027-01-01 使用者確認)。只有 PDF 電子發票版型 (parse_ch10)
 # 有真正的發票號碼，不受影響。
+# CH17 宜春市天祥报关有限公司：「報關費明細」工作表本身沒有發票號碼欄位
+# (suppliers_china_streamlit.py 的 _ch17_default_header 固定填 "N/A")，帳單
+# 本來就沒有字軌，不是抓錯，缺值降為 WARN (2027-01-01)。
 # CH13 江西上高縣恒定物流有限公司：格式 A (進口)／格式 B (出口週結) 整份
 # 帳單本身沒有發票號碼、也沒有 CONSIGNEE (集團公司名稱) 欄位；格式 C
 # (上高xxxx 分頁) 只有第 1 筆車次有「運費請款發票號碼」，其餘固定 N/A，
 # CONSIGNEE 三種格式都沒有 (suppliers_china_streamlit.py 的
 # _ch13_default_header 固定填 "N/A")。帳單本來就沒有字軌/客戶名稱欄，
 # 不是抓錯，兩個欄位缺值都降為 WARN (2027-01-01 使用者確認)。
-# CH17 宜春市天祥报关有限公司：「報關費明細」工作表本身沒有發票號碼欄位
-# (suppliers_china_streamlit.py 的 _ch17_default_header 固定填 "N/A")，帳單
-# 本來就沒有字軌，不是抓錯，缺值降為 WARN (2027-01-01)。
+# CH25 拓領 (格式 A/B，內貿「對帳單/內貿帳單」)：帳單本身沒有正式發票號碼
+# 欄位 (只有格式 C 電子發票才有，suppliers_china_streamlit.py 的
+# _ch25_default_header 固定填 "N/A")，帳單本來就沒有字軌，不是抓錯，缺值
+# 降為 WARN (2027-01-02 使用者確認)。CONSIGNEE 已改抓固定值「东莞宝成鞋业
+# 有限公司」(格式 A/B 帳單上的「生产商」欄)，不受影響。
 # CH19 東莞市联康物流有限公司：4 種版型 (對帳單/請款明細) 全部都是聯康
 # 自己的內部單據，沒有一種有正式發票號碼欄位 (suppliers_china_streamlit.py
 # 的 _ch19_default_header 固定填 "N/A")，缺值降為 WARN (2027-01-01 使用者
@@ -113,23 +118,24 @@ REQUIRED_HEADER_FIELDS = ("invoice_date", "invoice_no", "supplier", "consignee")
 # (成品鞋出口運輸費對賬單內銷/外銷) 和快遞費兩種版型本來就沒有集團公司
 # 名稱欄，缺值才降為 WARN；格式 A2 (物流園明細) 已改抓「关联进口方」欄
 # 逐列填入真正的集團公司名稱，格式 A1/C 本來就有值，都不受影響。
-# CH25 拓領 (格式 A/B，內貿「對帳單/內貿帳單」)：帳單本身沒有正式發票號碼
-# 欄位 (只有格式 C 電子發票才有，suppliers_china_streamlit.py 的
-# _ch25_default_header 固定填 "N/A")，帳單本來就沒有字軌，不是抓錯，缺值
-# 降為 WARN (2027-01-02 使用者確認)。CONSIGNEE 已改抓固定值「东莞宝成鞋业
-# 有限公司」(格式 A/B 帳單上的「生产商」欄)，不受影響。
+# CH26 广州市星珩物流有限公司：東莞寶成內貿陸運對帳單 (表頭只印制單人/
+# 電話/開票公司/稅號/開戶行)，整份帳單本來就沒有發票號碼欄位
+# (suppliers_china_streamlit.py 的 _ch26_default_header 固定填 "N/A")，
+# 帳單本來就沒有字軌，不是抓錯，缺值降為 WARN (2027-01-02 使用者確認)。
+# CONSIGNEE 已改抓「生产商」欄 (統一寫「东莞宝成鞋业有限公司」)，不受影響。
 SUPPLIER_WARN_ONLY_HEADER_FIELDS = {"VINH_HUNG_LONG": {"invoice_no"}, "APL_VN": {"invoice_no"},
                                      "NGUYEN_HUONG": {"invoice_no"},
                                      "ORIENTAL_MULTIMODAL": {"consignee"},
                                      "CH28": {"invoice_no"},
                                      "CH04": {"invoice_no"},
                                      "CH12": {"invoice_no"},
-                                     "CH14": {"invoice_no"},
                                      "CH10": {"invoice_no"},
                                      "CH13": {"invoice_no", "consignee"},
+                                     "CH14": {"invoice_no"},
                                      "CH17": {"invoice_no"},
                                      "CH19": {"invoice_no", "consignee"},
-                                     "CH25": {"invoice_no"}}
+                                     "CH25": {"invoice_no"},
+                                     "CH26": {"invoice_no"}}
 
 # 個別供應商另外的必要欄位 (使用者在答案 Excel 提示列標「(必要)」的欄位)：
 # {供應商: {欄位: 缺值時的等級}}。"container_no" 只在整櫃 (材積是「數量X櫃型」) 時才必要。
@@ -289,6 +295,9 @@ SUPPLIER_EXEMPTIONS: Dict[str, set] = {
     # FEDEX 的 "Discounts Base Discount" 本來就是折讓，parse_fedex() 固定把它
     # 存成負數再跟 Freight/Other Charges 加總 (使用者 2026-12-29 確認)
     "FEDEX": {("amount", "AMOUNT_NEGATIVE")},
+    # CH26 星珩「手续费2.5%（扣減）」是固定費率的手續費扣款，每份帳單都有
+    # 這筆，不是臨時折讓/扣款，使用者 2027-01-02 確認不用再提醒
+    "CH26": {("amount", "AMOUNT_NEGATIVE")},
 }
 
 # 供應商例外：帳單本身完全沒有總額/合計欄位可以勾稽金額，不當作「未勾稽」

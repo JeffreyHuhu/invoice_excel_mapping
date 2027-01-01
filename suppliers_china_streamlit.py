@@ -1995,10 +1995,11 @@ _CH26_DEDUCT_PREFIXES = ("扣除", "扣减", "扣減")
 
 def _ch26_text_fee_item(text: str) -> Optional[Dict]:
     """表尾文字費用列 (例「12月29日赣CC1543压车一天，补压车费500」)：A 欄
-    文字含「费」且以數字 (可能多一個「元」字) 結尾才轉 1 列，Description 照抄
-    原文，AMOUNT 取結尾數字 (「扣除/扣减/扣減」開頭轉負數)，Vessel 取文字內的
-    車牌 (抓不到就 N/A)。"""
-    if "费" not in text:
+    文字含「费」或「补」(補差額，例「补空方短装5.97方*20=119.4元」本身沒有
+    「费」字，2025年03月樣本確認過，漏抓會造成金額稽核不符) 且以數字 (可能
+    多一個「元」字) 結尾才轉 1 列，Description 照抄原文，AMOUNT 取結尾數字
+    (「扣除/扣减/扣減」開頭轉負數)，Vessel 取文字內的車牌 (抓不到就 N/A)。"""
+    if "费" not in text and "补" not in text:
         return None
     m = _CH26_TEXT_FEE_RE.search(text)
     if not m:
