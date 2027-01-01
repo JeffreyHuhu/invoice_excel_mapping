@@ -692,7 +692,14 @@ def china_vat_invoice_items(text: str) -> List[Dict]:
 
 
 def china_vat_invoice_grand_total(text: str) -> Optional[float]:
-    total = _search(r"价税合计（小写）[¥￥]\s*([\d.]+)", text) or _search(r"价税合计\(小写\)[¥￥]\s*([\d.]+)", text)
+    total = (_search(r"价税合计（小写）[¥￥]\s*([\d.]+)", text)
+             or _search(r"价税合计\(小写\)[¥￥]\s*([\d.]+)", text)
+             # 「价税合计」後面先接大寫金額文字 (例如「价税合计（大写）贰佰壹拾贰圆整
+             # （小写）¥212.00」)，中間不是緊接著「（小写）」(2026-12-27 報關費樣本：
+             # 上面兩條 regex 都抓不到，整張被判成 NO_TOTAL_AUDIT 降成「低」，卻沒有
+             # 列出任何異常原因)，放寬成只認「（小写）¥…」本身。
+             or _search(r"（小写）[¥￥]\s*([\d.]+)", text)
+             or _search(r"\(小写\)[¥￥]\s*([\d.]+)", text))
     return float(total) if total else None
 
 
@@ -760,18 +767,40 @@ _CH11_ROUTE_RE = re.compile(
     r"POL:\s*(?P<pol>.+?)\s+Place of Receipt.*?Vessel/Voyage:\s*(?P<vessel>\S.*?)\s*\n"
     r"POD:\s*(?P<pod>.+?)\s+Place of Delivery.*?SHPR:\s*(?P<shpr>.+?)\s*\n"
     r"ETD:\s*(?P<etd>\S+)\s+ETA:\s*(?P<eta>\S+)")
+# 金額 >= 1,000 時帳單印成千分位逗號 (例如 "1,428.00")，數字 regex 要能吃掉
+# 逗號、取出後再 .replace(",", "") 才能 float()，否則整列抓不到 (漏算這個
+# 品項)，連帶 Amount Due 查核也被截斷成只剩逗號前第一碼 (2026-12-27 樣本
+# 確認：這是這家供應商「低」最大宗的原因)。
+_CH11_NUM = r"[\d,]+(?:\.\d+)?"
+# 計費低於最低消費時，Unit Price/ROE/Total 整列被「Min. Quantity Price」另起
+# 一行取代 (原本那一行只剩 Qty/UoM/ROE，沒有 CNY 跟金額)，要把這兩行合併
+# 當一個品項抓 (2026-12-27 樣本：5589/5618 系列常見小票，漏抓會讓金額勾稽
+# 對不上)。兩種格式合併成一個 regex，用 finditer 照原文順序一次抓完。
 _CH11_ITEM_RE = re.compile(
-    r"^(?:SUM|\d+)\s+(?P<desc>.+?)\s+[\d.]+\s+\S+\s+CNY\s+[\d.]+\s+[\d.]+\s+(?P<amt>[\d.]+)\s*$",
+    r"^(?:SUM|\d+)\s+(?P<desc>.+?)\s+" + _CH11_NUM + r"\s+\S+\s+CNY\s+" + _CH11_NUM +
+    r"\s+" + _CH11_NUM + r"\s+(?P<amt>" + _CH11_NUM + r")\s*$"
+    r"|^(?:SUM|\d+)\s+(?P<desc2>.+?)\s+" + _CH11_NUM + r"\s+\S+\s+" + _CH11_NUM + r"\s*\n"
+    # 描述太長會換到下一行 (例如 "Terminal Handling Charge -\nOrigin")，這一行
+    # 不是 "Min." 開頭時當續行跳過，再接去找 "Min. Quantity Price" 那行。
+    r"(?:(?!Min\.)\S.*\n)?"
+    r"Min\.\s*Quantity\s*Price\s+" + _CH11_NUM + r"\s+CNY\s+(?P<amt2>" + _CH11_NUM + r")\s*$",
     re.MULTILINE)
-_CH11_VAT_RE = re.compile(r"^6%\s*值\s*([\d.]+)\s*$", re.MULTILINE)
+_CH11_VAT_RE = re.compile(r"^6%\s*值\s*(" + _CH11_NUM + r")\s*$", re.MULTILINE)
 _CH11_PKG_RE = re.compile(
     r"Total Packages:\s*(\S+)\s+Weight\s*:\s*(\S+)\s+Volume\s*:\s*(\S+)")
 _CH11_CONTAINER_RE = re.compile(r"\b([A-Z]{4}\d{7})\b")
+# 使用者把好幾張獨立發票合併掃描/匯出成一份 PDF (檔名常見「丹马士」，沒有
+# 照單張發票命名，2026-12-27 樣本確認)。用「Logistics & Services」+「INVOICE
+# 數字號碼」這組標頭判斷號碼有沒有變化，同號碼的頁面 (同一張發票的續頁，
+# 格式 A 的 Page 2 頁首會重印一次同樣的標頭) 併在一起，號碼變了才是下一張。
+_CH11_INVOICE_HEAD_RE = re.compile(r"Logistics & Services\s*\nINVOICE\s+(\d+)\b")
 
 
 def parse_ch11(text: str) -> Dict:
     if "马士基物流" in text and "开票日期" in text:
         return _parse_ch11_vat_invoice(text)
+    if "Total Payable Amount" in text:
+        return _parse_ch11_format_c(text)
 
     header: Dict[str, Optional[str]] = {
         "supplier": _ch11_supplier(text),
@@ -815,14 +844,15 @@ def parse_ch11(text: str) -> Dict:
                 *re.match(r"(\d{1,2})-([A-Za-z]{3})-(\d{4})", route_m.group("eta")).groups())
 
         for item_m in _CH11_ITEM_RE.finditer(block):
-            desc = item_m.group("desc").strip()
+            desc = (item_m.group("desc") or item_m.group("desc2")).strip()
             desc = _CH11_KNOWN_DESC.get(desc, desc)
-            item = {"description": desc, "amount": float(item_m.group("amt")), "vat": None}
+            amt = (item_m.group("amt") or item_m.group("amt2")).replace(",", "")
+            item = {"description": desc, "amount": float(amt), "vat": None}
             item.update(overrides)
             items.append(item)
         vat_m = _CH11_VAT_RE.search(block)
         if vat_m:
-            item = {"description": "6% 增值税", "amount": None, "vat": float(vat_m.group(1))}
+            item = {"description": "6% 增值税", "amount": None, "vat": float(vat_m.group(1).replace(",", ""))}
             item.update(overrides)
             items.append(item)
 
@@ -842,15 +872,90 @@ def _parse_ch11_vat_invoice(text: str) -> Dict:
     return {"header": header, "items": items or [{"description": None, "amount": None, "vat": None}]}
 
 
+# 格式 C：「Invoice Number」/「Sold To Party」/「Total Payable Amount」版型
+# (2026-12-27 樣本 7004694636 等)，表頭標籤跟格式 A 完全不同，原本的 parse_ch11
+# 一個欄位都抓不到。CONSIGNEE 跟格式 A 的意思一樣：帳單抬頭的客戶 (bill-to)，
+# 不是貨物本身的 Consignee (格式 A 也沒有採用 CNEE 那欄)。每個品項自帶 VAT
+# 欄 (見供應商規則文件「VAT 與總額稽核」分類 1)，"Total net amount"/"Total
+# Taxes"/"Total Payable Amount" 分別對應未稅小計/VAT 小計/含稅總額。
+_CH11_FMTC_CONSIGNEE_RE = re.compile(r"Page \d+ of \d+\s*\n(.+?)\s*\nInvoice Number", re.MULTILINE)
+_CH11_FMTC_DATE_RE = re.compile(r"Invoice Date\s+([A-Za-z]+)\s+(\d{1,2}),\s*(\d{4})")
+_CH11_FMTC_ITEM_RE = re.compile(
+    r"^(?P<desc>[A-Za-z][A-Za-z0-9 \-/]*?)\s+" + _CH11_NUM + r"\s+\S+\s+" + _CH11_NUM +
+    r"\s+CNY\s+(?P<amt>" + _CH11_NUM + r")\s+CN VAT\s+\d+%\s+\d+\s+(?P<vat>" + _CH11_NUM + r")\s+" +
+    _CH11_NUM + r"\s*$",
+    re.MULTILINE)
+_CH11_FMTC_HEADER_NA_FIELDS = (
+    "order_no", "mbl_no", "shipper", "bl_no", "port_of_loading", "port_of_discharge",
+    "volume", "vessel", "container_no", "onboard_date", "arrive_date")
+
+
+def _parse_ch11_format_c(text: str) -> Dict:
+    header: Dict[str, Optional[str]] = {
+        "supplier": _CH11_BASE_SUPPLIER,
+        "invoice_no": _search(r"Invoice Number\s+(\S+)", text),
+        "bl_no": _search(r"Document reference\s+(\S+)", text),
+    }
+    consignee_m = _CH11_FMTC_CONSIGNEE_RE.search(text)
+    header["consignee"] = consignee_m.group(1).strip() if consignee_m else None
+    date_m = _CH11_FMTC_DATE_RE.search(text)
+    header["invoice_date"] = _format_date_en_from_month_name(
+        date_m.group(2), date_m.group(1), date_m.group(3)) if date_m else None
+    for key in _CH11_FMTC_HEADER_NA_FIELDS:
+        if header.get(key) is None:
+            header[key] = "N/A"
+
+    items: List[Dict] = []
+    for item_m in _CH11_FMTC_ITEM_RE.finditer(text):
+        items.append({
+            "description": item_m.group("desc").strip(),
+            "amount": float(item_m.group("amt").replace(",", "")),
+            "vat": float(item_m.group("vat").replace(",", "")),
+        })
+    return {"header": header, "items": items or [{"description": None, "amount": None, "vat": None}]}
+
+
 def _ch11_grand_total(text: str) -> Optional[float]:
     if "马士基物流" in text and "开票日期" in text:
         return china_vat_invoice_grand_total(text)
-    return _search(r"Amount Due\s+([\d.]+)", text) and float(_search(r"Amount Due\s+([\d.]+)", text))
+    if "Total Payable Amount" in text:
+        m = _search(r"Total Payable Amount\s+CNY\s+(" + _CH11_NUM + r")", text)
+        return float(m.replace(",", "")) if m else None
+    m = _search(r"Amount Due\s+(" + _CH11_NUM + r")", text)
+    return float(m.replace(",", "")) if m else None
+
+
+def _ch11_pages(pdf_path: str) -> List[str]:
+    """使用者把好幾張獨立的格式 A 發票合併掃描/匯出成一份 PDF 時 (檔名常見
+    「丹马士」，沒有照單張發票命名，2026-12-27 樣本確認)，同一張發票可能
+    跨 2 實體頁 (Page 1/Page 2，Page 2 頁首會重印一次同樣的「INVOICE 號碼」
+    標頭)；multi_page=True 預設逐頁各自呼叫 detect/parse (見 register_supplier()
+    page_text 說明)，要先把同一張發票的頁面接成一段，parse_ch11() 才不會把
+    下一張發票的費用明細誤併進這一張，也不會漏算。絕大多數檔案只有一張
+    發票 (標頭只出現 1 次，或出現 2 次但號碼相同)，這種情況維持原本行為，
+    整份文字當一頁回傳。"""
+    pages = extract_pages_from_pdf(pdf_path)
+    full = "\n".join(pages)
+    starts = list(_CH11_INVOICE_HEAD_RE.finditer(full))
+    if len(starts) <= 1:
+        return [full]
+    docs: List[str] = []
+    doc_start = starts[0].start()
+    current_inv = starts[0].group(1)
+    for m in starts[1:]:
+        inv = m.group(1)
+        if inv != current_inv:
+            docs.append(full[doc_start:m.start()])
+            doc_start = m.start()
+            current_inv = inv
+    docs.append(full[doc_start:])
+    return docs
 
 
 register_supplier(
     "CH11", "马士基物流（上海）有限公司", detect_ch11, parse_ch11,
     extract_grand_total=_ch11_grand_total,
+    multi_page=True, page_text=_ch11_pages,
 )
 
 
