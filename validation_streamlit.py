@@ -90,6 +90,13 @@ REQUIRED_HEADER_FIELDS = ("invoice_date", "invoice_no", "supplier", "consignee")
 # (suppliers_china_streamlit.py 的 _ch14a_default_header 固定填 "N/A")，帳單
 # 本來就沒有字軌，不是抓錯，缺值降為 WARN (2027-01-01)。格式 B/C 都有真正
 # 的發票號碼 (INVOICE NO:/Invoice NO.)，不受影響。
+# CH10 廣東運通：Excel 對帳單/匯總表/派送單表頭的「工作编号/工作号/发票号码」
+# 三種欄名其實是同一個內部工作批號 (同一批貨在不同工作表，欄名換成「发票
+# 号码」但數值跟「工作号」一樣，例如 2025.08 廣東運通進口運輸&代墊賬單.xlsx
+# 的 20264648)，不是真正的稅務發票號碼，固定填 "N/A" (suppliers_china_
+# streamlit.py 的 _ch10_default_header)。帳單本來就沒有字軌，不是抓錯，
+# 缺值降為 WARN (2027-01-01 使用者確認)。只有 PDF 電子發票版型 (parse_ch10)
+# 有真正的發票號碼，不受影響。
 # CH13 江西上高縣恒定物流有限公司：格式 A (進口)／格式 B (出口週結) 整份
 # 帳單本身沒有發票號碼、也沒有 CONSIGNEE (集團公司名稱) 欄位；格式 C
 # (上高xxxx 分頁) 只有第 1 筆車次有「運費請款發票號碼」，其餘固定 N/A，
@@ -118,6 +125,7 @@ SUPPLIER_WARN_ONLY_HEADER_FIELDS = {"VINH_HUNG_LONG": {"invoice_no"}, "APL_VN": 
                                      "CH04": {"invoice_no"},
                                      "CH12": {"invoice_no"},
                                      "CH14": {"invoice_no"},
+                                     "CH10": {"invoice_no"},
                                      "CH13": {"invoice_no", "consignee"},
                                      "CH17": {"invoice_no"},
                                      "CH19": {"invoice_no", "consignee"},
