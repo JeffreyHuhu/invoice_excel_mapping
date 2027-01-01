@@ -2882,7 +2882,15 @@ def _any_date_in_text(text: Optional[str]) -> Optional[str]:
 # 等實際樣本)，舊版不會觸發備援鏈。只套用在 invoice_date，不影響 onboard_date/
 # arrive_date (到達日排到比發票日期晚半年以上，確認是供應商系統本身的排程，
 # 不是擷取錯誤，不屬於這條規則管的範圍)。
-_INVOICE_YEAR_MIN_OFFSET = 3   # 往前最多抓到 3 年前的帳單
+# 往前的門檻原本是 3 年，2027-01-02 發現 BD16_FLORA 一張真實帳單 (2023-12-11
+# 開的 IMPORT 結算單，business 延遲到 2026 年才結算付款) 被這個門檻誤判成
+# 「不合理」，結果被備援鏈換成同一頁裡最早出現的 LC Date (2023-07-26)，
+# 蓋掉了帳單本身正確的 Bill Date。問題本質：門檻是「今天」往前推算的移動
+# 視窗，只要時間經過，原本合理的舊帳單就會被擠出視窗外 (ticking time bomb)。
+# 放寬到 5 年：已知的錯誤樣本 (1900、2017、2206、2626，見上方註解，來自
+# VN03 Excel 欄位比對錯誤) 差距都遠大於 5 年，一樣會被擋下；同時給延遲結算
+# 的舊帳單多一點緩衝。
+_INVOICE_YEAR_MIN_OFFSET = 5   # 往前最多抓到 5 年前的帳單
 _INVOICE_YEAR_MAX_OFFSET = 1   # 往後最多容許跨到明年初
 
 
