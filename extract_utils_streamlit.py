@@ -2211,6 +2211,19 @@ def is_customs_release_order(text: str, rows: Optional[List[Dict]] = None) -> bo
             or "BONDED TRANSPORTATION" in upper)
 
 
+def is_internal_payment_voucher(text: str, rows: Optional[List[Dict]] = None) -> bool:
+    """這份是買方自己 SAP 系統印出的「一般付款憑單」(Expense 費用付款憑證)，
+    不是供應商帳單：內容是買方對某張供應商發票的內部付款紀錄，憑證號碼就是
+    那張發票的發票號碼 (2027-01-01 CH18 福州迅辉储运 付款凭证1/2/重签.pdf：
+    金額、稅額跟同批次已擷取的 dzfp 發票完全相同，是發票的付款憑證，不是
+    另一張帳單，照常擷取會把同一筆費用重複計入)。已經擷取到真正金額的帳單
+    (rows 有值) 一律排除 (理由同 is_booking_index_attachment)。"""
+    if any(str(r.get("amount") or "").strip() not in ("", "N/A") for r in rows or []):
+        return False
+    text = text or ""
+    return "一般付款憑單" in text and "Expense" in text
+
+
 def standalone_tax_invoice_owner(pdf_path: str, text: str) -> Optional[str]:
     """判斷這份 PDF 是不是「單獨一份的稅務發票」。
 
