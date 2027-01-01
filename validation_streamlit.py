@@ -99,6 +99,13 @@ REQUIRED_HEADER_FIELDS = ("invoice_date", "invoice_no", "supplier", "consignee")
 # CH17 宜春市天祥报关有限公司：「報關費明細」工作表本身沒有發票號碼欄位
 # (suppliers_china_streamlit.py 的 _ch17_default_header 固定填 "N/A")，帳單
 # 本來就沒有字軌，不是抓錯，缺值降為 WARN (2027-01-01)。
+# CH19 東莞市联康物流有限公司：4 種版型 (對帳單/請款明細) 全部都是聯康
+# 自己的內部單據，沒有一種有正式發票號碼欄位 (suppliers_china_streamlit.py
+# 的 _ch19_default_header 固定填 "N/A")，缺值降為 WARN (2027-01-01 使用者
+# 回報低信心，6 個回歸樣本橫跨 4 種版型都驗證過)。CONSIGNEE 只有格式 B
+# (成品鞋出口運輸費對賬單內銷/外銷) 和快遞費兩種版型本來就沒有集團公司
+# 名稱欄，缺值才降為 WARN；格式 A2 (物流園明細) 已改抓「关联进口方」欄
+# 逐列填入真正的集團公司名稱，格式 A1/C 本來就有值，都不受影響。
 SUPPLIER_WARN_ONLY_HEADER_FIELDS = {"VINH_HUNG_LONG": {"invoice_no"}, "APL_VN": {"invoice_no"},
                                      "NGUYEN_HUONG": {"invoice_no"},
                                      "ORIENTAL_MULTIMODAL": {"consignee"},
@@ -107,7 +114,8 @@ SUPPLIER_WARN_ONLY_HEADER_FIELDS = {"VINH_HUNG_LONG": {"invoice_no"}, "APL_VN": 
                                      "CH12": {"invoice_no"},
                                      "CH14": {"invoice_no"},
                                      "CH13": {"invoice_no", "consignee"},
-                                     "CH17": {"invoice_no"}}
+                                     "CH17": {"invoice_no"},
+                                     "CH19": {"invoice_no", "consignee"}}
 
 # 個別供應商另外的必要欄位 (使用者在答案 Excel 提示列標「(必要)」的欄位)：
 # {供應商: {欄位: 缺值時的等級}}。"container_no" 只在整櫃 (材積是「數量X櫃型」) 時才必要。
