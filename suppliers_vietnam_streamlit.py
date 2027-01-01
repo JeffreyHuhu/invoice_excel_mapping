@@ -823,9 +823,15 @@ def detect_dsv_vn(text: str) -> bool:
     子公司的單據也印同一個 logo 但不印 LOGISTICS，不應該被這裡排除；logo
     本身也可能被 OCR 誤讀單一字元，所以用寬鬆 regex 而非純字串比對，見該
     函式說明。
+    同理排除香港 CH21 DSV (suppliers_china_streamlit.py)：CH21 帳單目的港
+    也常常剛好是越南 (目的地客戶是 ADIDAS VIETNAM 等)，"VIET NAM" 字樣一樣
+    會誤觸。CH21 固定印 "CHARGES IN HKD" (該帳單自己的幣別表頭)，越南帳單
+    不會有這個字樣，用這個排除 (使用者 2027-01-01 回報 CH21 重新轉檔，7 筆
+    被誤判成這裡，辨識等級(低))。
     """
     upper = text.upper()
     return ("DSV AIR & SEA" in upper and not _is_dhl_vnpt(text) and "(MM1)" not in upper
+            and "CHARGES IN HKD" not in upper
             and not has_hutchison_logistics_header(upper)
             and ("VND" in upper or "VIỆT NAM" in upper or "VIET NAM" in upper))
 
@@ -4130,6 +4136,13 @@ def detect_trans_wagon(text: str) -> bool:
     # 英文全名 "TRANS WAGON INT'L (CHINA) CO.,LTD. Shenzhen Branch"，逐月累積
     # 分帳號工作表 (「STATEMENT」)，不是這裡的越南供應商，排除 (2027-01-01)。
     if "TRANS WAGON INT'L (CHINA)" in upper:
+        return False
+    # 同一家 CH14-華泓還有另一種英文版面「FREIGHT INVOICE」(香港抬頭
+    # TRANS WAGON(SHENZHEN)，款項仍付入華泓深圳分公司帳戶，跟上面的
+    # STATEMENT 版面不同份，公司全名片段不會出現在這份帳單裡)：用帳單匯款
+    # 資訊印的供應商中文全名 "华泓国际货运代理" 排除 (2027-01-01 使用者回報
+    # 「華崗對帳單」被誤判成這裡)。
+    if "华泓国际货运代理" in text:
         return False
     norm = _vt_norm(text)
     has_symbol = re.search(r"\b\dC\d{2}TYY\b", text) is not None
