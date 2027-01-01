@@ -1614,9 +1614,13 @@ def _ch25_default_header() -> Dict:
 # (第 2 個車牌的省份中文字偶爾跟前面隔一個空格，例：「吉JK0798/黑 EM663」)，
 # 否則這一整列的金額會完全抓不到 (2027-01-02 樣本確認：CH25「低」最大宗原因)。
 _CH25_PLATE_PART = r"[\u4e00-\u9fff]\s?[A-Z][A-Z0-9]{4,6}挂?"
+# 零擔 (零擔計費) 簡體「零担」、繁體「零擔」兩種寫法同一份帳單都看過。
 _CH25_PLATE_ITEM_RE = re.compile(
-    rf"(?P<plate>{_CH25_PLATE_PART}(?:/{_CH25_PLATE_PART})?)\s+(?P<vtype>\d+吨车|零担)\s+"
+    rf"(?P<plate>{_CH25_PLATE_PART}(?:/{_CH25_PLATE_PART})?)\s+(?P<vtype>\d+吨车|零担|零擔)\s+"
     r"(?P<amt1>[\d,]+\.\d{2})(?:\s+(?P<amt2>[\d,]+\.\d{2}))?")
+# 扣款/退費列本身沒有車牌，只有「XXX返修 金額」(例：「DGF20251029TC返修
+# -1903.00」)；上面的車牌 regex 吃不到，金額會整筆漏掉 (2027-01-02 樣本確認)。
+_CH25_DEDUCTION_RE = re.compile(r"^(?P<label>\S*返修\S*)\s+(?P<amt>-?[\d,]+\.\d{2})\s*$", re.MULTILINE)
 
 
 def _ch25_pdf_statement_items(text: str) -> List[Dict]:
@@ -1632,6 +1636,9 @@ def _ch25_pdf_statement_items(text: str) -> List[Dict]:
         else:
             items.append({"description": f"运输费用（{vtype}）",
                            "amount": _ch25_num(m.group("amt1")), "vessel": plate})
+    for m in _CH25_DEDUCTION_RE.finditer(text):
+        items.append({"description": m.group("label"),
+                       "amount": _ch25_num(m.group("amt")), "vessel": "N/A"})
     return items
 
 
@@ -1731,10 +1738,34 @@ def parse_ch25(text: str) -> Dict:
     return _parse_ch25_pdf_statement(text)
 
 
+# 格式 C 電子發票「合 计」列 (不含「价税」2 字，沒有大小寫分行，是未稅小計)：
+# 有稅率的版本印成「¥未稅小計 ¥稅額小計」(2 個金額緊鄰，例：「¥165725.62
+# ¥14915.30」)，免稅版本印成「¥金額 ***」(第 2 個不是金額)。抓到前者才用
+# 第 1 個金額當未稅小計；抓不到 (免稅，或版面被拆成「¥A ¥B」單獨一行、
+# 「合 计」另一行) 時，未稅=含稅 (免稅沒有稅額可扣)。以前 extract_total
+# 直接回傳「价税合计」(含稅)，免稅單品項剛好未稅=含稅所以沒被抓到錯，
+# 但實際稅率 9% 的多品項發票 (格式 C 新版型) 未稅小於含稅，未稅稽核整張
+# 被判成 TOTAL_NET_MISMATCH (2027-01-02 樣本確認)。
+_CH25_VAT_NET_PAIR_RE = re.compile(r"[¥￥]\s*([\d,]+\.\d{2})\s+[¥￥]\s*([\d,]+\.\d{2})")
+
+
+def _ch25_vat_net_total(text: str) -> Optional[float]:
+    m = _CH25_VAT_NET_PAIR_RE.search(text)
+    if m:
+        return _ch25_num(m.group(1))
+    return china_vat_invoice_grand_total(text)
+
+
 def _ch25_extract_total(text: str) -> Optional[float]:
     if "电子发票" in text or "电⼦发票" in text:
-        return china_vat_invoice_grand_total(text)
+        return _ch25_vat_net_total(text)
     return _ch25_pdf_statement_total(text)
+
+
+def _ch25_extract_grand_total(text: str) -> Optional[float]:
+    if "电子发票" in text or "电⼦发票" in text:
+        return china_vat_invoice_grand_total(text)
+    return None
 
 
 # ---- 格式 A：Excel「内贸出货账单」----------------------------------------
@@ -1881,7 +1912,7 @@ def ch25_sheet_totals(book) -> List[Dict]:
 register_supplier(
     "CH25", _CH25_SUPPLIER,
     detect_ch25, parse_ch25,
-    extract_total=_ch25_extract_total,
+    extract_total=_ch25_extract_total, extract_grand_total=_ch25_extract_grand_total,
     sheet_parse=parse_ch25_sheets, sheet_totals=ch25_sheet_totals,
 )
 

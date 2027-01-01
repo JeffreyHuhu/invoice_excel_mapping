@@ -106,6 +106,11 @@ REQUIRED_HEADER_FIELDS = ("invoice_date", "invoice_no", "supplier", "consignee")
 # (成品鞋出口運輸費對賬單內銷/外銷) 和快遞費兩種版型本來就沒有集團公司
 # 名稱欄，缺值才降為 WARN；格式 A2 (物流園明細) 已改抓「关联进口方」欄
 # 逐列填入真正的集團公司名稱，格式 A1/C 本來就有值，都不受影響。
+# CH25 拓領 (格式 A/B，內貿「對帳單/內貿帳單」)：帳單本身沒有正式發票號碼
+# 欄位 (只有格式 C 電子發票才有，suppliers_china_streamlit.py 的
+# _ch25_default_header 固定填 "N/A")，帳單本來就沒有字軌，不是抓錯，缺值
+# 降為 WARN (2027-01-02 使用者確認)。CONSIGNEE 已改抓固定值「东莞宝成鞋业
+# 有限公司」(格式 A/B 帳單上的「生产商」欄)，不受影響。
 SUPPLIER_WARN_ONLY_HEADER_FIELDS = {"VINH_HUNG_LONG": {"invoice_no"}, "APL_VN": {"invoice_no"},
                                      "NGUYEN_HUONG": {"invoice_no"},
                                      "ORIENTAL_MULTIMODAL": {"consignee"},
@@ -115,7 +120,8 @@ SUPPLIER_WARN_ONLY_HEADER_FIELDS = {"VINH_HUNG_LONG": {"invoice_no"}, "APL_VN": 
                                      "CH14": {"invoice_no"},
                                      "CH13": {"invoice_no", "consignee"},
                                      "CH17": {"invoice_no"},
-                                     "CH19": {"invoice_no", "consignee"}}
+                                     "CH19": {"invoice_no", "consignee"},
+                                     "CH25": {"invoice_no"}}
 
 # 個別供應商另外的必要欄位 (使用者在答案 Excel 提示列標「(必要)」的欄位)：
 # {供應商: {欄位: 缺值時的等級}}。"container_no" 只在整櫃 (材積是「數量X櫃型」) 時才必要。
