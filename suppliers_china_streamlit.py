@@ -5840,7 +5840,12 @@ register_supplier(
 # CH13 江西上高縣恒定物流有限公司 (RMB)。3 種版面 (格式 A 進口／格式 B 出口
 # 「明細」／格式 C 出口「上高xxxx」)，欄名雖然不同，但同一套「找表頭→分類
 # 欄位→逐主列轉費用列」邏輯可以通吃，不用各自分流。沒有發票號碼/發票日期
-# (格式 C 的「運費請款發票號碼」欄例外)，CONSIGNEE 帳單沒寫固定 N/A。
+# (格式 C 的「運費請款發票號碼」欄例外)，CONSIGNEE 帳單沒寫固定 N/A；兩個
+# 欄位帳單本來就沒有，缺值降為 WARN (見 validation_streamlit.py 的
+# SUPPLIER_WARN_ONLY_HEADER_FIELDS["CH13"]，2027-01-01 使用者確認)。
+# 格式 A (進口) 跟部分格式 B (出口週結) 完全沒有稅額/稅率欄 (只有「请款运费」
+# 一個費用 + 有時「打單費」)，格式 C 才有「報價＋稅額＋請款運費(含稅合計)」
+# 的稅額拆分，見 _ch13_classify_cols 的 has_tax_col 判斷。
 # ---------------------------------------------------------------------------
 
 _CH13_SUPPLIER = "江西上高縣恒定物流有限公司"
@@ -5895,10 +5900,20 @@ def _ch13_data_end(rows: List[list], h_idx: int) -> int:
 def _ch13_classify_cols(header_row: list):
     """欄位分類：3 種版面的欄名用「去空白後」比對，固定找得到同一組角色
     (日期/車牌/地名/重量/雙數/CBM/單號/發票號碼)；其餘沒列進已知清單的欄
-    位一律當費用欄 (不同版面費用欄名稱本來就不一樣，不用窮舉)。"""
+    位一律當費用欄 (不同版面費用欄名稱本來就不一樣，不用窮舉)。
+
+    「请款运费/請款運費」沒寫「(未稅)」時，依這張表有沒有另外的稅額/稅率
+    欄判斷它是什麼：格式 C 的「上高xxxx」分頁有「報價」(未稅費用) + 「稅額」
+    兩欄，「請款運費」是兩者加總的含稅合計欄，要跳過 (不是費用，避免跟
+    「報價」重複算)；格式 A (進口) / 部分格式 B (出口週結) 完全沒有稅額/
+    稅率欄，「请款运费」本身就是唯一的費用，要當費用欄 (2027-01-01 使用者
+    確認：這兩種格式之前被規則誤判成「含稅合計欄」整欄跳過，金額漏抓)。"""
     cols: Dict[str, int] = {}
     fee_idx: List[int] = []
     tax_col: Optional[int] = None
+    has_tax_col = any(
+        isinstance(c, str) and ("税率" in _ch13_key(c) or "稅額" in _ch13_key(c) or "税额" in _ch13_key(c))
+        for c in header_row)
     for i, cell in enumerate(header_row):
         key = _ch13_key(cell)
         if not key:
@@ -5934,7 +5949,9 @@ def _ch13_classify_cols(header_row: list):
             cols["invoice_src"] = i
         elif (key.startswith(("请款运费", "請款運費"))
               and "未税" not in key and "未稅" not in key):
-            continue  # 含稅合計欄 (格式 C 的「請款運費」)，不是費用欄
+            if has_tax_col:
+                continue  # 含稅合計欄 (格式 C 的「請款運費」)，不是費用欄
+            fee_idx.append(i)  # 這張表沒有稅額/稅率欄，本身就是唯一的費用
         elif "税率" in key or "稅額" in key or "税额" in key:
             tax_col = i
         elif key in ("小计", "小計"):
@@ -6035,21 +6052,23 @@ def _ch13_sheet_items(rows: List[list]) -> List[Dict]:
     return items
 
 
-def _ch13_shanggao_sheets(book) -> Optional[set]:
-    """格式 C：有「上高xxxx」表時，「明細」表金額重複，不轉 (修改說明規則)。
-    回傳 None 代表沒有這個規則要套用 (格式 A/B，所有表都轉)。"""
+def _ch13_duplicate_sheets(book) -> set:
+    """格式 C：有「上高xxxx」表時，「明細」/「明细」表金額跟「上高xxxx」表
+    重複，不轉 (修改說明規則)。只排除這個重複摘要表本身；其他分頁 (例如
+    「延後」這種另一批真的發票，不是明細的重複) 照常轉 (2027-01-01 使用者
+    確認：之前誤排除「所有非上高xxxx分頁」，連「延後」這批真實金額都漏轉)。
+    沒有「上高xxxx」表時 (格式 A/B) 回傳空集合，全部分頁都轉。"""
     names = {name for name, _rows in book.sheets}
-    shanggao = {n for n in names if _ch10_norm(n).startswith("上高")}
-    return shanggao or None
+    if not any(_ch10_norm(n).startswith("上高") for n in names):
+        return set()
+    return {n for n in names if _ch13_key(n) in ("明細", "明细")}
 
 
 def parse_ch13_sheets(book) -> List[Dict]:
-    shanggao = _ch13_shanggao_sheets(book)
+    skip = _ch13_duplicate_sheets(book)
     groups = []
     for name, rows in book.sheets:
-        if not rows:
-            continue
-        if shanggao is not None and name not in shanggao:
+        if not rows or name in skip:
             continue
         items = _ch13_sheet_items(rows)
         if items:
@@ -6074,21 +6093,28 @@ def _ch13_sheet_grand_total(rows: List[list], data_end: int) -> Optional[float]:
 
 
 def ch13_sheet_totals(book) -> List[Dict]:
-    entries = []
-    shanggao = _ch13_shanggao_sheets(book)
+    """沒有發票號碼可以分組 (逐筆明細都固定 N/A)，各分頁的合計加總成一筆，
+    對整份檔案的明細做稽核 (比照 CH12 的做法，見 ch12_sheet_totals)。帳單
+    的「合計/總計」是未稅費用 + 稅額的含稅總額，要放進 grand_total (跟明細
+    未稅加總 + VAT 加總比對)，不能放進 total (那是跟明細未稅加總單獨比對，
+    帳單只要有稅額就會被拖出假的不一致，2027-01-01 使用者確認此前誤判)。"""
+    skip = _ch13_duplicate_sheets(book)
+    total = 0.0
+    found = False
     for name, rows in book.sheets:
-        if not rows:
-            continue
-        if shanggao is not None and name not in shanggao:
+        if not rows or name in skip:
             continue
         h_idx = _ch13_find_header(rows)
         if h_idx is None:
             continue
         data_end = _ch13_data_end(rows, h_idx)
-        total = _ch13_sheet_grand_total(rows, data_end)
-        if total:
-            entries.append({"invoice_no": None, "sheet": None, "total": round(total, 2)})
-    return entries
+        t = _ch13_sheet_grand_total(rows, data_end)
+        if t:
+            total += t
+            found = True
+    if not found:
+        return []
+    return [{"invoice_no": None, "sheet": None, "grand_total": round(total, 2)}]
 
 
 register_supplier(
