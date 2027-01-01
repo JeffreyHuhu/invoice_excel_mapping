@@ -2190,7 +2190,12 @@ def _ch0102_parse_rows(rows: list, names, has_vat: bool, use_cbm: bool, use_vess
 
 
 def detect_ch01(text: str) -> bool:
-    return any(n in text for n in _CH01_NAMES)
+    # "均輝"只有兩個字，可能剛好是別家供應商帳單品項描述裡的倉庫名稱一部分
+    # (例如 CH06 港橋美聯某筆品項寫「交均輝倉」，整份 GQ MEI LING 帳單被
+    # 誤判成 CH01，2027-01-01 裕祥9月樣本回報「高」但完全沒擷取到任何費用
+    # 才查出)。均輝/萬碩共用的航空貨代費用表一定有「MAWB」欄，加這個當
+    # 第二道門檻，不要只看兩個字的公司名稱。
+    return any(n in text for n in _CH01_NAMES) and "MAWB" in text.upper()
 
 
 _CJK_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])")
@@ -4705,26 +4710,31 @@ def _ch15b_total_towed(rows: List[list]) -> Optional[float]:
 
 
 def ch15_sheet_totals(book) -> List[Dict]:
-    entries = []
+    """兩種格式的表尾總額都是「含稅」(見 _ch15b_total_towed()：报关费+VAT
+    已經算好)，要放進 grand_total 才會跟 extracted_sum+vat_sum 比對，放進
+    total (未稅) 一定對不起來 (2027-01-01 回報 CH15 所有發票都 TOTAL_NET_
+    MISMATCH 才查出)。格式 B 「运输费用」「拖车费用」是同一份檔案的兩個
+    部分合計 (沒有各自的發票號碼可以分開查)，要加總成一筆再查，不能各自
+    回傳一筆 invoice_no=None——audit_invoice_totals() 對 invoice_no=None
+    的處理是『取代上一筆』不是『加總』，兩筆都回傳只會留下最後一筆，
+    拿去跟全部明細比對 (同一種誤判見 CH06 的 ch06_sheet_totals() 說明)。"""
     sheet_names = {n for n, _ in book.sheets}
     if "运输费用" in sheet_names or "拖车费用" in sheet_names:
+        transport = towed = None
         for name, rows in book.sheets:
             if name == "运输费用":
                 cols = _ch15b_cols(next((r for r in rows[:15] if _ch15b_cols(r)), []))
-                total = _ch15b_total_transport(rows, cols) if cols else None
+                transport = _ch15b_total_transport(rows, cols) if cols else None
             elif name == "拖车费用":
-                total = _ch15b_total_towed(rows)
-            else:
-                total = None
-            if total:
-                entries.append({"invoice_no": None, "sheet": name, "total": total})
-        return entries
+                towed = _ch15b_total_towed(rows)
+        total = (transport or 0) + (towed or 0)
+        return [{"invoice_no": None, "sheet": None, "grand_total": round(total, 2)}] if total else []
     for name, rows in book.sheets:
         if name == "Sheet1":
             total = _ch15a_total(rows)
             if total:
-                entries.append({"invoice_no": None, "sheet": name, "total": total})
-    return entries
+                return [{"invoice_no": None, "sheet": None, "grand_total": total}]
+    return []
 
 
 register_supplier(
