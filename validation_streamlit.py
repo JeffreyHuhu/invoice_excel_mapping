@@ -83,11 +83,15 @@ REQUIRED_HEADER_FIELDS = ("invoice_date", "invoice_no", "supplier", "consignee")
 # 格式 C (上高出口請款明細) 只有檔案第 1 個車次可能有「運費請款發票號碼」，
 # 其餘車次固定 N/A (suppliers_china_streamlit.py 的 _ch04_c_finish_block 說明)。
 # 兩種都是帳單本來就沒有字軌，不是抓錯，缺值降為 WARN (2026-12-31)。
+# CH12 深圳市中世通物流有限公司：「运费」「文件费THC费」兩張工作表本身都
+# 沒有發票號碼欄位 (suppliers_china_streamlit.py 固定填 "N/A")，帳單本來就
+# 沒有字軌，不是抓錯，缺值降為 WARN (2027-01-01)。
 SUPPLIER_WARN_ONLY_HEADER_FIELDS = {"VINH_HUNG_LONG": {"invoice_no"}, "APL_VN": {"invoice_no"},
                                      "NGUYEN_HUONG": {"invoice_no"},
                                      "ORIENTAL_MULTIMODAL": {"consignee"},
                                      "CH28": {"invoice_no"},
-                                     "CH04": {"invoice_no"}}
+                                     "CH04": {"invoice_no"},
+                                     "CH12": {"invoice_no"}}
 
 # 個別供應商另外的必要欄位 (使用者在答案 Excel 提示列標「(必要)」的欄位)：
 # {供應商: {欄位: 缺值時的等級}}。"container_no" 只在整櫃 (材積是「數量X櫃型」) 時才必要。

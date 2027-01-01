@@ -5814,7 +5814,9 @@ def _ch12_sheet_grand_total(rows: List[list]) -> Optional[float]:
 def ch12_sheet_totals(book) -> List[Dict]:
     """沒有發票號碼可以分組 (兩個工作表的 INVOICE NO 都固定是 N/A)，兩張
     表的合計加總成一筆，對整份檔案的明細做稽核 (沒辦法逐表各自獨立稽核，
-    但數學上一樣能驗證總額正確)。"""
+    但數學上一樣能驗證總額正確)。帳單「总计」是未稅費用 + 稅額的含稅總額，
+    要放進 grand_total (跟明細未稅加總 + VAT 加總比對)，不能放進 total
+    (那是跟明細未稅加總單獨比對，會被稅額部分拖出假的不一致)。"""
     total = 0.0
     found = False
     for _name, rows in book.sheets:
@@ -5824,7 +5826,7 @@ def ch12_sheet_totals(book) -> List[Dict]:
             found = True
     if not found:
         return []
-    return [{"invoice_no": None, "sheet": None, "total": round(total, 2)}]
+    return [{"invoice_no": None, "sheet": None, "grand_total": round(total, 2)}]
 
 
 register_supplier(
