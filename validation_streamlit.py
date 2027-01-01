@@ -229,6 +229,15 @@ KNOWN_SOURCE_ISSUES: Dict[str, Dict[Tuple[str, str], Tuple[str, Optional[Union[s
             "CH05 請款明細匯總表/發票明細表原帳單只是發票金額清單，沒有費用項目名稱欄，也沒有客戶名稱欄位",
             {"N/A", "None", ""}),
     },
+    # CH23 裕元物流每份對帳單只印供應商自己的名字 (抬頭、匯款資訊)，沒有「集團
+    # 公司名稱」欄位；只有內部成本「廠別」代碼 (2150/2151/2260…)，已經抓進
+    # Order No. 欄 (見 suppliers_china_streamlit._ch23_parse_sheet)。使用者
+    # 2027-01-02 確認原帳單本來就沒有這個欄位，不是擷取漏抓。
+    "CH23": {
+        ("consignee", "MISSING_REQUIRED"): (
+            "裕元物流對帳單原文沒有集團公司名稱欄位，只有廠別代碼 (已存入 Order No.)",
+            {"N/A", "None", ""}),
+    },
 }
 # INDO PROSTIME EXPRESS (ID16) 與 TRANSPORT (ID07) 是兩個供應商 (使用者 2026-11-01 要求分開)。
 # EXPRESS 先沿用 TRANSPORT 的原帳單問題清單當起點，之後依 EXPRESS 樣本各自調整，不再共用同一份。
