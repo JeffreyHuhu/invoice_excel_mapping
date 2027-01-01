@@ -4356,7 +4356,7 @@ def _ch09_header_cols(header_row: list) -> Dict[str, int]:
     return cols
 
 
-def _ch09_parse_sheet(rows: List[list]) -> Optional[Dict]:
+def _ch09_parse_sheet(rows: List[list], sheet_name: str = "") -> Optional[Dict]:
     header_idx = None
     for i, row in enumerate(rows[:40]):
         if any(isinstance(v, str) and v.strip().rstrip(".") == "Invoice no" for v in row):
@@ -4388,6 +4388,12 @@ def _ch09_parse_sheet(rows: List[list]) -> Optional[Dict]:
             "description": f"Invoice amount（{details_s}）" if details_s else "Invoice amount",
             "amount": round(amount, 2), "vat": None,
             "order_no": order_no,
+            # 一張工作表 = 一個客戶代碼，裡面有幾十張不同發票號碼，但只有一個
+            # Final balance 合計：標記來自哪張工作表，讓金額稽核各自跟自己
+            # 工作表的合計比，不要跟其他工作表的列加在一起 (見
+            # extract_utils_streamlit.py audit_invoice_totals() 的
+            # rows_tag_sheet 說明，2027-01-01 使用者回報多工作表誤判「低」)
+            "_vt_sheet": sheet_name,
         })
     if not items:
         return None
@@ -4396,8 +4402,8 @@ def _ch09_parse_sheet(rows: List[list]) -> Optional[Dict]:
 
 def parse_ch09_sheets(book) -> List[Dict]:
     groups = []
-    for _, rows in book.sheets:
-        parsed = _ch09_parse_sheet(rows)
+    for name, rows in book.sheets:
+        parsed = _ch09_parse_sheet(rows, name)
         if parsed:
             groups.append(parsed)
     return groups

@@ -3631,6 +3631,16 @@ def audit_invoice_totals(
         # 同一個發票號碼的共用池一起比。
         groups = _group_rows_by_invoice(rows)
         whole = None
+        # 有些供應商的表尾合計是「每張工作表各一個」，但同一張工作表裡混著
+        # 好幾個不同的發票號碼 (例如 CH09 DSV Statement - Open Items，一張
+        # 工作表 = 一個客戶代碼，裡面幾十張不同發票)：這種情況不能把全部
+        # 工作表的列加在一起跟單一張表的合計比，要先看這家供應商的 parse
+        # 函式有沒有幫每一列標上 "_vt_sheet" (來自哪張工作表)，有標的話
+        # 才按工作表各自算一份合計，没標的供應商完全維持原本「整份檔案
+        # 合計用全部明細勾稽」的行為 (2027-01-01 使用者回報 CH09 多工作表
+        # 誤判「低」)。
+        rows_tag_sheet = any(r.get("_vt_sheet") for r in rows)
+        whole_by_sheet: Dict[str, Dict] = {}
         per_invoice: Dict[str, Dict] = {}
         sheet_checks: Dict[str, List[Dict]] = {}
         totals_list = sheet_totals_fn(read_spreadsheet(pdf_path))
@@ -3643,6 +3653,12 @@ def audit_invoice_totals(
                     t.get("grand_tolerance", base_tolerance), t.get("final_tolerance", base_tolerance),
                     t.get("vat_total"), t.get("net_tolerance", base_tolerance))
             if t.get("invoice_no") is None:
+                sheet_name = t.get("sheet")
+                if rows_tag_sheet and sheet_name:
+                    sheet_rows = [r for r in rows if r.get("_vt_sheet") == sheet_name]
+                    if sheet_rows:
+                        whole_by_sheet[sheet_name] = _build_result(sheet_rows, *args)
+                        continue
                 # 整份檔案的合計 (例如表格最後的合計列)：用全部明細勾稽
                 whole = _build_result(rows, *args)
                 continue
@@ -3673,9 +3689,13 @@ def audit_invoice_totals(
                 continue
             own = per_invoice.get(key)
             sheets = sheet_checks.get(key, [])
-            if whole is None and own is None and not sheets:
+            cur_whole = (whole_by_sheet.get(group_rows[0].get("_vt_sheet"))
+                         if rows_tag_sheet else None)
+            if cur_whole is None:
+                cur_whole = whole
+            if cur_whole is None and own is None and not sheets:
                 continue
-            result = dict(whole or own or sheets[0])
+            result = dict(cur_whole or own or sheets[0])
             if len(sheets) > 1:
                 # 原帳單自己把同一個發票號碼重複印在好幾張不同工作表 (例如
                 # KH02-HMH_USD 2026-12-29 樣本：兩張內容、合計都不同的
@@ -3686,7 +3706,7 @@ def audit_invoice_totals(
                 dup_sheets = sorted({s.get("blame_sheet") for s in sheets if s.get("blame_sheet")})
                 if dup_sheets:
                     result["dup_invoice_sheets"] = dup_sheets
-            if whole is not None and own is not None:
+            if cur_whole is not None and own is not None:
                 result.update({k: own[k] for k in ("vat_sum", "grand_total", "grand_diff",
                                                      "grand_match")})
             # 共用池的結果 (own) AND 每張自己能稽核的工作表 (sheets) 全部要通過，
