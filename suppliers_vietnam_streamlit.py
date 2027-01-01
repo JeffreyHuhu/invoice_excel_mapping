@@ -4126,6 +4126,11 @@ def detect_trans_wagon(text: str) -> bool:
     nospace_upper = re.sub(r"\s+", "", upper).replace("\u2019", "'")
     if "TRANSWAGONINT'L(HK)" in nospace_upper:
         return False
+    # 中國 CH14-華泓國際貨運代理(中國)深圳分公司：同一個貨代集團的深圳分公司，
+    # 英文全名 "TRANS WAGON INT'L (CHINA) CO.,LTD. Shenzhen Branch"，逐月累積
+    # 分帳號工作表 (「STATEMENT」)，不是這裡的越南供應商，排除 (2027-01-01)。
+    if "TRANS WAGON INT'L (CHINA)" in upper:
+        return False
     norm = _vt_norm(text)
     has_symbol = re.search(r"\b\dC\d{2}TYY\b", text) is not None
     return "TRANS WAGON" in upper or (

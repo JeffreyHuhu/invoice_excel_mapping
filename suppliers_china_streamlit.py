@@ -3504,6 +3504,12 @@ def detect_ch05_usd(text: str) -> bool:
     # 用緬甸帳單獨有的收貨方字樣排除，讓 MM11 接手 (2026-12-29)
     if "MYANMAR POU CHEN" in text.upper():
         return False
+    # CH10-廣東運通供應鏈管理有限公司的 Excel 帳單 (「進口運輸&代墊賬單」)
+    # 付款資訊欄會印對方收款行「TRANS WAGON INT'L (HK) CO.,LTD.」的中轉
+    # 代理資料，不是這份帳單自己的供應商；用 CH10 自己的公司全名排除，
+    # 讓 CH10 接手 (2027-01-01)。
+    if "广东运通供应链管理有限公司" in text:
+        return False
     nospace = re.sub(r"\s+", "", text.upper()).replace("\u2019", "'")
     return "TRANSWAGONINT'L(HK)" in nospace
 
@@ -5608,13 +5614,18 @@ def ch08_sheet_totals(book) -> List[Dict]:
     for name, rows in book.sheets:
         if _ch08_skip_sheet(name):
             continue
-        total = _ch08_sheet_total(rows)
-        if total is None:
+        grand_total = _ch08_sheet_total(rows)
+        if grand_total is None:
             continue
         invoice_no = _ch08_header_fields(rows, None)["invoice_no"]
         if invoice_no == "N/A":
             continue
-        entries.append({"invoice_no": invoice_no, "sheet": name, "total": round(total, 2)})
+        # _ch08_sheet_total() 抓到的是含稅金額 (見該函式註解)，要填進
+        # grand_total (含稅總額勾稽：未稅明細加總 + VAT 加總)，不是 total
+        # (未稅總額勾稽)。帳單本身沒有另外印未稅小計，所以不提供 total
+        # (2027-01-01 修正：原本誤填進 total，導致每張帳單都被含稅與未稅的
+        # 差額——也就是稅額——判定成「未稅總額不一致」，全部變成信心「低」)。
+        entries.append({"invoice_no": invoice_no, "sheet": name, "grand_total": round(grand_total, 2)})
     return entries
 
 
@@ -6085,7 +6096,9 @@ _CH14_SUPPLIER_B = "华泓国际货运代理(中国)有限公司深圳分公司"
 
 
 def detect_ch14(text: str) -> bool:
-    return "华泓国际货运代理" in text
+    # 格式 C (深圳分公司英文版「STATEMENT」工作表) 沒有中文公司名稱，用
+    # 英文全名判斷 (2027-01-01)。
+    return "华泓国际货运代理" in text or "TRANS WAGON INT'L (CHINA)" in text
 
 
 # ---------- 格式 A：费用确认书 ----------
@@ -6457,7 +6470,182 @@ def _ch14_pdf_grand_total(text: str) -> Optional[float]:
     return _ch25_num(m.group(1)) if m else None
 
 
-# ---------- 整合：Excel 兩種版型共用一個 sheet_parse ----------
+# ---------- 格式 C - Excel：深圳分公司英文版「STATEMENT」逐月分帳號工作表 ----------
+# 跟格式 B 同一家公司 (英文全名 TRANS WAGON INT'L (CHINA) CO.,LTD. Shenzhen
+# Branch)，但帳本是逐月累積的分帳號工作表 (核心 read_spreadsheet() 只交出
+# 「顯示中」的工作表；歷史月份的工作表都被供應商自己隱藏起來當工作副本，
+# 不會混進來，所以每次轉檔實際上只會看到當月那幾個分頁)。每個工作表 =
+# 一個帳號、一個月份的對帳單；裡面每一列是一筆費用，同一個 Invoice NO.
+# 可能對到好幾個 HOUSE BILL NO. (各自一列)，要合併成同一張發票的品項。
+# 欄位隨月份增減 (有時只有單一 D/R Amount、有時拆成 OCEAN FREIGHT/LOCAL
+# CHARGES/DOC/HANDLING CHARGES/VN LOCAL CHARGES 等)，不能用固定欄位座標，
+# 要用表頭文字逐欄比對 (2027-01-01)。
+_CH14C_FEE_ALIASES = {
+    "OCEAN FREIGHT": "OCEAN FREIGHT",
+    "LOCAL CHARGES": "LOCAL CHARGES",
+    "DOC": "DOC FEE",
+    "HANDLING CHARGES": "HANDLING CHARGES",
+    "HANDLING FEE": "HANDLING CHARGES",
+    "VN LOCAL CHARGES": "VN LOCAL CHARGES",
+    "VN DOC": "VN DOC FEE",
+    "VN CUSTOMS": "VN CUSTOMS",
+    "VN TRUCKING FEE": "VN TRUCKING FEE",
+}
+
+
+def _ch14c_find_header(rows: List[list]) -> Optional[int]:
+    """表頭列：同一列裡同時有「Date」跟「Invoice NO.」兩個儲存格 (欄位
+    每月可能往右移，不是固定座標，不能只看前兩欄)。"""
+    for i, row in enumerate(rows[:15]):
+        if not row:
+            continue
+        texts = {c.replace("\n", " ").strip() for c in row if isinstance(c, str)}
+        if "Date" in texts and any(t.upper().startswith("INVOICE NO") for t in texts):
+            return i
+    return None
+
+
+def _ch14c_classify_cols(header_row: list):
+    """欄位分類：Date→船期、ETA→到港日、Invoice NO.→發票號碼、HOUSE BILL
+    NO./HOUSE NO.→提單號、CONTAINER NO→櫃號、D/R Amount→這一列自己的合計
+    (稽核用，不是品項)；其餘費用欄用別名表轉成標準名稱。"""
+    cols: Dict[str, int] = {}
+    fees: List[Tuple[int, str]] = []
+    total_col = None
+    for i, cell in enumerate(header_row):
+        if not isinstance(cell, str) or not cell.strip():
+            continue
+        key = cell.replace("\n", " ").strip()
+        key_upper = key.upper()
+        if key == "Date":
+            cols["date"] = i
+        elif key == "ETA":
+            cols["eta"] = i
+        elif key_upper.startswith("INVOICE NO"):
+            cols["invoice_no"] = i
+        elif key_upper.startswith("HOUSE BILL NO") or key_upper.startswith("HOUSE NO"):
+            cols["house"] = i
+        elif key_upper.startswith("CONTAINER NO"):
+            cols["container"] = i
+        elif key_upper.startswith("D/R AMOUNT"):
+            total_col = i
+        else:
+            # 費用欄名稱後面常接著 "\n(USD)" 這種幣別備註，用 startswith 比對
+            for alias, label in _CH14C_FEE_ALIASES.items():
+                if key_upper.startswith(alias):
+                    fees.append((i, label))
+                    break
+    return cols, fees, total_col
+
+
+def _ch14c_sheet_info(rows: List[list]) -> Dict:
+    """「TO:」那一列的下一列第一欄＝客戶名稱；「Date:」那一格右邊的值＝
+    對帳單開立日期 (原帳單沒有逐筆發票日期，整張對帳單共用這個日期)。"""
+    consignee, stmt_date = "N/A", "N/A"
+    for i, row in enumerate(rows[:12]):
+        if not row:
+            continue
+        if isinstance(row[0], str) and row[0].strip().upper() == "TO:":
+            if i + 1 < len(rows) and rows[i + 1] and isinstance(rows[i + 1][0], str):
+                consignee = rows[i + 1][0].strip()
+        for j, cell in enumerate(row):
+            if isinstance(cell, str) and cell.strip().rstrip(":").upper() == "DATE" and j + 1 < len(row):
+                stmt_date = _ch26_date_to_str(row[j + 1]) or "N/A"
+    return {"consignee": consignee, "stmt_date": stmt_date}
+
+
+def _ch14c_sheet_groups(rows: List[list]) -> List[Dict]:
+    """同一個 Invoice NO. 的所有列合併成一張發票；表尾「** TOTAL BALANCE
+    DUE ... **」列到此為止，不當資料列。"""
+    h_idx = _ch14c_find_header(rows)
+    if h_idx is None:
+        return []
+    cols, fees, _total_col = _ch14c_classify_cols(rows[h_idx])
+    inv_col = cols.get("invoice_no")
+    if inv_col is None or not fees:
+        return []
+    date_col, eta_col = cols.get("date"), cols.get("eta")
+    house_col, container_col = cols.get("house"), cols.get("container")
+    info = _ch14c_sheet_info(rows)
+
+    groups: Dict[str, Dict] = {}
+    order: List[str] = []
+    for r in range(h_idx + 1, len(rows)):
+        row = rows[r]
+        if not row:
+            break
+        c0 = row[0]
+        if isinstance(c0, str) and "TOTAL BALANCE DUE" in c0.upper():
+            break
+        inv_val = _ch26_cell(row, inv_col)
+        if inv_val in (None, ""):
+            continue
+        inv_no = str(inv_val).strip()
+        if not inv_no:
+            continue
+        if inv_no not in groups:
+            groups[inv_no] = {
+                "header": {
+                    "invoice_no": inv_no, "invoice_date": info["stmt_date"],
+                    "supplier": _CH14_SUPPLIER_B, "consignee": info["consignee"],
+                    "order_no": "N/A", "arrive_date": "N/A", "onboard_date": "N/A",
+                    "bl_no": "N/A", "mbl_no": "N/A", "port_of_loading": "N/A",
+                    "port_of_discharge": "N/A", "volume": "N/A", "vessel": "N/A",
+                    "container_no": "N/A", "shipper": "N/A",
+                },
+                "items": [],
+            }
+            order.append(inv_no)
+        onboard = _ch26_date_to_str(_ch26_cell(row, date_col)) if date_col is not None else None
+        arrive = _ch26_date_to_str(_ch26_cell(row, eta_col)) if eta_col is not None else None
+        bl_val = _ch26_cell(row, house_col) if house_col is not None else None
+        container_val = _ch26_cell(row, container_col) if container_col is not None else None
+        bl_str = str(bl_val).strip() if bl_val not in (None, "") else "N/A"
+        container_str = str(container_val).strip() if container_val not in (None, "") else "N/A"
+        for idx, label in fees:
+            amount = _ch25_num(_ch26_cell(row, idx))
+            if not amount:
+                continue
+            groups[inv_no]["items"].append({
+                "description": label, "amount": round(amount, 2), "vat": None,
+                "onboard_date": onboard or "N/A", "arrive_date": arrive or "N/A",
+                "bl_no": bl_str, "container_no": container_str,
+            })
+    return [groups[k] for k in order if groups[k]["items"]]
+
+
+def _ch14c_sheet_totals(rows: List[list]) -> List[Dict]:
+    """每一列自己的「D/R Amount」是該列費用欄的加總 (不是整張工作表的
+    合計)；同一個 Invoice NO. 底下好幾列的 D/R Amount 加起來，就是這張
+    發票的稽核總額，跟 _ch14c_sheet_groups() 算出來的品項加總互相勾稽。"""
+    h_idx = _ch14c_find_header(rows)
+    if h_idx is None:
+        return []
+    cols, _fees, total_col = _ch14c_classify_cols(rows[h_idx])
+    inv_col = cols.get("invoice_no")
+    if inv_col is None or total_col is None:
+        return []
+    totals: Dict[str, float] = {}
+    for r in range(h_idx + 1, len(rows)):
+        row = rows[r]
+        if not row:
+            break
+        c0 = row[0]
+        if isinstance(c0, str) and "TOTAL BALANCE DUE" in c0.upper():
+            break
+        inv_val = _ch26_cell(row, inv_col)
+        if inv_val in (None, ""):
+            continue
+        inv_no = str(inv_val).strip()
+        if not inv_no:
+            continue
+        amount = _ch25_num(_ch26_cell(row, total_col))
+        if amount is not None:
+            totals[inv_no] = round(totals.get(inv_no, 0.0) + amount, 2)
+    return [{"invoice_no": k, "total": v} for k, v in totals.items()]
+
+
+# ---------- 整合：Excel 三種版型共用一個 sheet_parse ----------
 
 def _ch14_sheet_format(rows: List[list]) -> Optional[str]:
     for row in rows[:15]:
@@ -6469,6 +6657,8 @@ def _ch14_sheet_format(rows: List[list]) -> Optional[str]:
             return "A"
         if c0 == "MESSRS":
             return "B"
+    if _ch14c_find_header(rows) is not None:
+        return "C"
     return None
 
 
@@ -6486,12 +6676,16 @@ def parse_ch14_sheets(book) -> List[Dict]:
             fields = _ch14b_excel_fields(rows)
             if fields.get("items"):
                 groups.append(_ch14b_build(fields))
+        elif fmt == "C":
+            groups.extend(_ch14c_sheet_groups(rows))
     return groups
 
 
 def ch14_sheet_totals(book) -> List[Dict]:
     """格式 A 沒有發票號碼 (每筆都是 N/A)，跟 CH12/CH13 一樣彙總成同一個
-    整檔合計；格式 B 本身就是 1 檔 1 張發票，用自己的發票號碼獨立稽核。"""
+    整檔合計；格式 B 本身就是 1 檔 1 張發票，用自己的發票號碼獨立稽核；
+    格式 C 逐列累計成每張發票 (Invoice NO.) 各自的合計，見
+    _ch14c_sheet_totals()。"""
     entries = []
     a_total, a_found = 0.0, False
     for name, rows in book.sheets:
@@ -6503,6 +6697,8 @@ def ch14_sheet_totals(book) -> List[Dict]:
             if total:
                 a_total += total
                 a_found = True
+        elif fmt == "C":
+            entries.extend(_ch14c_sheet_totals(rows))
         elif fmt == "B":
             fields = _ch14b_excel_fields(rows)
             if fields.get("invoice_no") and fields.get("total"):
