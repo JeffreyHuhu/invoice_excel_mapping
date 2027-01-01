@@ -86,6 +86,10 @@ REQUIRED_HEADER_FIELDS = ("invoice_date", "invoice_no", "supplier", "consignee")
 # CH12 深圳市中世通物流有限公司：「运费」「文件费THC费」兩張工作表本身都
 # 沒有發票號碼欄位 (suppliers_china_streamlit.py 固定填 "N/A")，帳單本來就
 # 沒有字軌，不是抓錯，缺值降為 WARN (2027-01-01)。
+# CH14 華泓 (深圳分公司) 格式 A「费用确认书」：帳單本身沒有發票號碼欄位
+# (suppliers_china_streamlit.py 的 _ch14a_default_header 固定填 "N/A")，帳單
+# 本來就沒有字軌，不是抓錯，缺值降為 WARN (2027-01-01)。格式 B/C 都有真正
+# 的發票號碼 (INVOICE NO:/Invoice NO.)，不受影響。
 # CH13 江西上高縣恒定物流有限公司：格式 A (進口)／格式 B (出口週結) 整份
 # 帳單本身沒有發票號碼、也沒有 CONSIGNEE (集團公司名稱) 欄位；格式 C
 # (上高xxxx 分頁) 只有第 1 筆車次有「運費請款發票號碼」，其餘固定 N/A，
@@ -98,6 +102,7 @@ SUPPLIER_WARN_ONLY_HEADER_FIELDS = {"VINH_HUNG_LONG": {"invoice_no"}, "APL_VN": 
                                      "CH28": {"invoice_no"},
                                      "CH04": {"invoice_no"},
                                      "CH12": {"invoice_no"},
+                                     "CH14": {"invoice_no"},
                                      "CH13": {"invoice_no", "consignee"}}
 
 # 個別供應商另外的必要欄位 (使用者在答案 Excel 提示列標「(必要)」的欄位)：
