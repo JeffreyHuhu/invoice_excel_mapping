@@ -129,7 +129,10 @@ SUPPLIER_WARN_ONLY_HEADER_FIELDS = {"VINH_HUNG_LONG": {"invoice_no"}, "APL_VN": 
                                      "CH28": {"invoice_no"},
                                      "CH04": {"invoice_no"},
                                      "CH12": {"invoice_no"},
-                                     "CH10": {"invoice_no"},
+                                     # CH10「中港賬」表部分月份 (2025.02、2025.04) 原帳單
+                                     # 沒印「客户名称：」consignee 標籤，同系列其他月份都有，
+                                     # 見 suppliers_china_streamlit.py CH10 區塊的說明。
+                                     "CH10": {"invoice_no", "consignee"},
                                      "CH13": {"invoice_no", "consignee"},
                                      "CH14": {"invoice_no"},
                                      "CH17": {"invoice_no"},

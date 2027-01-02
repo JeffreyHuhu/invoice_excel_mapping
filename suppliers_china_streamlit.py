@@ -5239,6 +5239,11 @@ def _ch10_default_header(consignee: str = "N/A") -> Dict:
 
 
 def _ch10_consignee(rows: List[list]) -> str:
+    # 2027-01-02：「中港賬」表部分月份 (2025.02、2025.04) 原帳單沒印
+    # 「客户名称：」標籤，抓不到值時固定回傳 "N/A"，不要用其他工作表的
+    # consignee 回填——同系列「運通XX月請款明細」有些檔案一張表會混兩個
+    # 客戶，跨表 fallback 不安全。抓不到的情況已加進 validation_streamlit.py
+    # 的 SUPPLIER_WARN_ONLY_HEADER_FIELDS["CH10"]，只降到「中」，不是 ERROR。
     for row in rows[:6]:
         for cell in row:
             if isinstance(cell, str):
@@ -5449,16 +5454,20 @@ def _ch10_date_plausible(value) -> bool:
     return True if year is None else year >= 2000
 
 
-def _ch10_wide_table_items(sheet_name: str, rows: List[list]) -> List[Dict]:
+def _ch10_wide_table_items(sheet_name: str, rows: List[list]) -> Tuple[List[Dict], Optional[float]]:
+    """回傳 (items, grand_total)。grand_total 取自合計列本身印的數字 (費用欄
+    +稅額欄加總)，不是明細加總算出來的 (_ch10_validate_fees 已確認費用欄
+    合計列=明細加總，這裡另外回傳合計列原始值給 ch10_sheet_totals() 做勾稽，
+    2027-01-02 修正「CH10 完全沒有總額可勾稽」，見 KH10 修改說明)。"""
     h_idx = _ch10_find_header(rows)
     if h_idx is None:
-        return []
+        return [], None
     names, data_start = _ch10_header_names(rows, h_idx)
     info, tax_idx, fee_idx, special_idx = _ch10_classify_cols(names)
     total_idx = _ch10_find_total_row(rows, data_start, list(info.keys()), fee_idx + special_idx)
     valid_fee_idx = _ch10_validate_fees(rows, data_start, total_idx, fee_idx + special_idx)
     if not valid_fee_idx:
-        return []
+        return [], None
     special_set = set(special_idx)
     tax_pairs: Dict[int, int] = {}
     for t in tax_idx:
@@ -5466,6 +5475,14 @@ def _ch10_wide_table_items(sheet_name: str, rows: List[list]) -> List[Dict]:
             tax_pairs[t - 1] = t
     has_any_tax = bool(tax_pairs)
     data_end = total_idx if total_idx is not None else len(rows)
+
+    grand_total = None
+    if total_idx is not None:
+        total_row = rows[total_idx]
+        pretax_total = sum(_ch25_num(_ch26_cell(total_row, i)) or 0 for i in valid_fee_idx)
+        vat_total_row = sum(_ch25_num(_ch26_cell(total_row, t)) or 0 for t in tax_pairs.values())
+        if pretax_total or vat_total_row:
+            grand_total = round(pretax_total + vat_total_row, 2)
 
     date_col = next((i for i, c in info.items() if c == "date"), None)
     work_col = next((i for i, c in info.items() if c == "work"), None)
@@ -5565,7 +5582,8 @@ def _ch10_wide_table_items(sheet_name: str, rows: List[list]) -> List[Dict]:
         if footer_vat:
             items.append({"description": "税额（合计）", "amount": "N/A",
                           "vat": round(footer_vat, 2)})
-    return items
+            grand_total = round((grand_total or 0) + footer_vat, 2)
+    return items, grand_total
 
 
 def _ch10_is_adc_vertical(rows: List[list]) -> bool:
@@ -5576,10 +5594,24 @@ def _ch10_is_adc_vertical(rows: List[list]) -> bool:
     return False
 
 
-def _ch10_adc_vertical_items(sheet_name: str, rows: List[list]) -> List[Dict]:
-    """直式派送單 (寶成 ADC 账单派送)：每列 1 個費用 (费用明细／金额)；
-    工作编号/日期/件数/重量/体积只在第一列，後面各列沿用；稅額 = 含稅小計 −
-    不含稅小計，另列 1 列。"""
+def _ch10_adc_vertical_items(sheet_name: str, rows: List[list]) -> Tuple[List[Dict], Optional[float]]:
+    """回傳 (items, grand_total)。直式派送單 (寶成 ADC 账单派送)：每列 1 個
+    費用 (费用明细／金额)；工作编号/日期/件数/重量/体积只在第一列，後面各列
+    沿用。
+
+    合計/小計列：標籤文字可能在第 0 欄，也可能跟「费用明细」同一欄，或是
+    偏到隔壁欄 (「计价单位」欄位置，0436 宝成ADC账单派送10T.xls 的「国内
+    运费」「香港派送」兩張表都是這樣)，所以整列掃描找含「合计」「小计」的
+    文字，值固定讀「金额」欄同一列 (2027-01-02 修正：原本只認第 0 欄或
+    「费用明细」欄的標籤，漏讀這種偏欄帳單，也漏把「小计」列誤當成真費用
+    項目列，見 KH10 修改說明)。一張表可能有好幾段工作批號各自的「小计」
+    (有些批號全部金額是 0)，要逐段加總；段落加總完後如果還有一個單獨的
+    「合计」列 (沒有對應「小计」段落)，才退回用它的值 (沒有「小计」可加總
+    時)，避免「合计」只是重複小計加總的總和又被多算一次。
+    有「汇率」換算列 (香港/异地派送費常見 HKD→人民幣) 時，換算列之後的合計/
+    稅額已經是換算後的數字，跟品項金額 (原幣別，沒有逐筆換算) 對不起來，
+    不能再採信；換算列之前已經加總的小計/合計 (仍是品項原幣別) 維持有效，
+    照樣可以勾稽。"""
     header_idx = None
     cols: Dict[str, int] = {}
     for i, row in enumerate(rows[:10]):
@@ -5606,19 +5638,72 @@ def _ch10_adc_vertical_items(sheet_name: str, rows: List[list]) -> List[Dict]:
                     cols["amount"] = j
             break
     if header_idx is None or "fee_name" not in cols or "amount" not in cols:
-        return []
+        return [], None
 
-    work_no = date_val = desc_text = volume = None
+    work_no = date_val = desc_text = volume = last_fee_name = None
     items: List[Dict] = []
-    data_end = len(rows)
+    amt_col = cols["amount"]
+    after_fx = False
+    pretax_sum = grand_sum = 0.0
+    has_pretax = has_grand = False
     for r in range(header_idx + 1, len(rows)):
         row = rows[r]
         if not row:
             continue
-        first = _ch10_norm(row[0]) if row[0] is not None else ""
-        if first.startswith("合计") or first.startswith("小计"):
-            data_end = r
-            break
+        if any(isinstance(c, str) and "汇率" in c for c in row):
+            # 「汇率」換算列之後的合計/稅額列 (常見於香港/异地派送費 HKD→
+            # 人民幣換算) 已經是換算後的數字，跟品項金額 (原幣別，沒有逐筆
+            # 換算) 對不起來，不能再採信；換算列之前已經加總的小計/合計
+            # 維持有效 (仍是品項原幣別，可以勾稽)，2027-01-02 修正：原本整
+            # 張表直接放棄稽核，改成只放棄換算列之後的部分。
+            after_fx = True
+            continue
+        # 同一列可能「第 0 欄」跟「標籤欄」都含合計/小計文字 (例如 sample7.xls
+        # 第 0 欄固定印「合计」當列印格線，標籤欄才是真正的「小计（不含税
+        # 金额）：」)：優先採用含「小计」字樣的候選，才不會被不夠具體的
+        # 「合计」蓋過去、漏判 is_sub。
+        _markers = [_ch10_norm(c) for c in row if isinstance(c, str) and ("合计" in c or "小计" in c)]
+        marker = next((m for m in _markers if "小计" in m), None) or (_markers[0] if _markers else None)
+        if marker is not None:
+            val = _ch25_num(_ch26_cell(row, amt_col)) if not after_fx else None
+            if val is not None:
+                is_sub = "小计" in marker
+                is_grand_label = "含税" in marker and "不含税" not in marker
+                is_pretax_label = "不含税" in marker or marker.rstrip("：:") in ("小计", "合计")
+                # 「小计」一定是某一段工作批號自己的小計，一律加總；「合计」
+                # 沒有對應「小计」字樣時，只在這個類別 (未稅/含稅) 還沒抓到
+                # 值時才採用 (單一段落帳單的唯一合計列)；已經用「小计」加總
+                # 過的類別再看到「合计」列，視為同一段落的重複總計 (多段落
+                # 帳單常見，例如 0436 宝成ADC账单派送10T.xls 的「国内运费」
+                # 表)，不可再加一次，否則會被多算 (2027-01-02 修正)。
+                # 有時段落小計加總完後，還會印一列「合计」但標籤欄卻誤植
+                # 「小计」字樣 (跟真正的段落小計同名)，內容其實是前面
+                # 幾段小計的加總重述，不是新的一段 (見 20254714宝成六厂
+                # 账单派送3T ADC拼YS6.xls「香港派送 ADC/YS6」表，2027-01-02
+                # 修正)：值剛好等於目前已加總的金額時，視為重述，不要再
+                # 加一次，否則會被多算。
+                if is_grand_label and (is_sub or not has_grand):
+                    if is_sub and has_grand and abs(val - grand_sum) < 0.05:
+                        pass
+                    else:
+                        grand_sum += val
+                        has_grand = True
+                elif is_pretax_label and (is_sub or not has_pretax):
+                    if is_sub and has_pretax and abs(val - pretax_sum) < 0.05:
+                        pass
+                    else:
+                        pretax_sum += val
+                        has_pretax = True
+            continue
+        if any(isinstance(c, str) and _ch10_norm(c).rstrip("：:").startswith("税额") for c in row):
+            # 獨立一列的「税额(6%):」(跟「小计」「合计（含税…）」分開列印，
+            # 不是同一欄的換算備註)：稅額已經從 grand-pretax 算出來，這一列
+            # 不能再當成費用項目轉 (不然金額被多算一次，稽核會誤判不一致，
+            # 見 20260307宝成六厂账单派送3T YS6 拼单ADC.xls「香港派送 ADC」
+            # 表 2027-01-02 修正)。
+            continue
+        if isinstance(row[0], str) and row[0].lstrip().startswith(("公司帐号", "开户行", "开户公司名", "盖")):
+            continue
         if "work" in cols:
             v = _ch26_cell(row, cols["work"])
             if v not in (None, ""):
@@ -5638,9 +5723,18 @@ def _ch10_adc_vertical_items(sheet_name: str, rows: List[list]) -> List[Dict]:
             if any(v not in (None, "") for v in vol.values()):
                 volume = _ch10_build_volume(vol, "cbm" in cols)
         fee_name = _ch26_cell(row, cols["fee_name"])
-        amount = _ch25_num(_ch26_cell(row, cols["amount"]))
-        if not fee_name or not isinstance(fee_name, str) or not amount:
+        amount = _ch25_num(_ch26_cell(row, amt_col))
+        if not amount:
             continue
+        if not fee_name or not isinstance(fee_name, str):
+            # 同一筆費用拆成好幾張單號/收據 (備註欄 ①②③)，除了第一筆，
+            # 後面幾列「费用明细」欄沒有再印名稱，沿用上一筆有名稱的費用
+            # 列 (2027-01-02 修正，見 20260937宝成-ADC账单派送40HQ.xls
+            # 「香港派送ADC」表「登记费」「停车费」各拆 3 張單號)。
+            fee_name = last_fee_name
+        if not fee_name or not isinstance(fee_name, str):
+            continue
+        last_fee_name = fee_name
         desc = f"{fee_name.strip()}（{desc_text}）" if desc_text else fee_name.strip()
         items.append({
             "description": desc, "amount": round(amount, 2), "vat": None,
@@ -5650,28 +5744,15 @@ def _ch10_adc_vertical_items(sheet_name: str, rows: List[list]) -> List[Dict]:
         })
 
     if not items:
-        return []
+        return [], None
 
-    pretax = grand = None
-    fee_col, amt_col = cols["fee_name"], cols["amount"]
-    for r in range(data_end, len(rows)):
-        row = rows[r]
-        if not row:
-            continue
-        label = _ch10_norm(_ch26_cell(row, fee_col))
-        if not label:
-            continue
-        val = _ch25_num(_ch26_cell(row, amt_col))
-        if val is None:
-            continue
-        if "含税" in label and "不含税" not in label:
-            grand = val
-        elif "不含税" in label or label.rstrip("：:") in ("小计", "合计"):
-            pretax = val
+    pretax = pretax_sum if has_pretax else None
+    grand = grand_sum if has_grand else None
     if pretax is not None and grand is not None and grand > pretax:
         items.append({"description": "税额（合计）", "amount": "N/A",
                       "vat": round(grand - pretax, 2)})
-    return items
+    grand_total = grand if grand is not None else pretax
+    return items, (round(grand_total, 2) if grand_total is not None else None)
 
 
 def _ch10_skip_sheet(name: str) -> bool:
@@ -5685,19 +5766,48 @@ def _ch10_skip_sheet(name: str) -> bool:
     return False
 
 
+def _ch10_sheet_items_and_total(name: str, rows: List[list]) -> Tuple[List[Dict], Optional[float]]:
+    if _ch10_is_adc_vertical(rows):
+        return _ch10_adc_vertical_items(name, rows)
+    return _ch10_wide_table_items(name, rows)
+
+
 def parse_ch10_sheets(book) -> List[Dict]:
     groups = []
     for name, rows in book.sheets:
         if not rows or _ch10_skip_sheet(name):
             continue
         consignee = _ch10_consignee(rows)
-        if _ch10_is_adc_vertical(rows):
-            items = _ch10_adc_vertical_items(name, rows)
-        else:
-            items = _ch10_wide_table_items(name, rows)
+        items, _grand_total = _ch10_sheet_items_and_total(name, rows)
         if items:
             groups.append({"header": _ch10_default_header(consignee), "items": items})
     return groups
+
+
+def ch10_sheet_totals(book) -> List[Dict]:
+    """沒有發票號碼可以分組，全部工作表都歸在同一組 (invoice_no=N/A)，
+    所以合計改成整份檔案加總成一筆 (仿照 CH12 的做法，見 ch12_sheet_totals
+    說明)：帶 "sheet" 鍵的逐表稽核機制假設每個分組只對到一張工作表，CH10
+    全部工作表擠在同一個 N/A 分組，逐表稽核只會抓到分組裡「第一筆品項」
+    剛好來自哪張工作表，其餘有合計的工作表會被忽略 (2027-01-02 修正「CH10
+    完全沒有總額可勾稽」)。
+
+    只有「每一張有品項的工作表都抓得到自己的合計」才加總回傳；只要有
+    任何一張工作表有品項卻抓不到合計 (例如新版面還沒涵蓋)，整份檔案
+    就不給合計 (保持 NO_TOTAL_AUDIT/低，不要硬湊一個只算到部分工作表的
+    合計，會跟全部品項的加總對不起來，變成假的 TOTAL_GRAND_MISMATCH，
+    比「未勾稽」更糟)。"""
+    total = 0.0
+    for name, rows in book.sheets:
+        if not rows or _ch10_skip_sheet(name):
+            continue
+        items, grand_total = _ch10_sheet_items_and_total(name, rows)
+        if not items:
+            continue
+        if not grand_total:
+            return []
+        total += grand_total
+    return [{"invoice_no": None, "grand_total": round(total, 2)}] if total else []
 
 
 # ---- 格式 9：中国电子发票 (增值税专用发票) PDF -------------------------
@@ -5796,7 +5906,7 @@ register_supplier(
     "CH10", _CH10_SUPPLIER,
     detect_ch10, parse_ch10,
     extract_grand_total=_ch10_pdf_grand_total,
-    sheet_parse=parse_ch10_sheets,
+    sheet_parse=parse_ch10_sheets, sheet_totals=ch10_sheet_totals,
 )
 
 
