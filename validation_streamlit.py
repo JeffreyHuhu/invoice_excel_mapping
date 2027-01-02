@@ -745,8 +745,14 @@ def validate_extraction(
         # 年度彙總重複報表 (見 DUPLICATE_ROLLUP_DESC 說明)：整組都是這個標記列，
         # 也不是一張發票，一樣要跳過表頭必填欄位檢查
         is_rollup = all(r.get("description") == DUPLICATE_ROLLUP_DESC for r in group_rows)
+        # CH17 宜春市天祥報關：「產地證」工作表每列各自的發票號碼都不是這張
+        # 帳單本身的發票號碼 (見 suppliers_china_streamlit._ch17_sheet2_items())，
+        # 這裡會各自分成一組，帳單上也沒有對應這一筆的總額可以勾稽，不算
+        # NO_TOTAL_AUDIT，不該拖累整份帳單的信心等級 (2027-01-02 使用者回報
+        # CH17 重轉後仍全部「低」)。
+        is_origin_cert = all(r.get("description") == "產地證" for r in group_rows)
         issues = list(base_issues)
-        if not (is_vat_summary or is_rollup or is_no_items_known):
+        if not (is_vat_summary or is_rollup or is_no_items_known or is_origin_cert):
             # 整張對帳表的稅額彙總列本身不是一張發票 (見下)，不該因為
             # INVOICE NO/INVOICE DATE 這類必填欄位本來就是 N/A (已確認答案，
             # 見 suppliers_vietnam_streamlit.py 的 vat_no_date) 被判 ERROR 打成
@@ -776,6 +782,10 @@ def validate_extraction(
             # 擷取錯誤，標 INFO 方便日後抽查辨認，不扣信心分
             audit_issues = [dict(_issue(INFO, "extraction", "NO_ITEMS_BY_DESIGN",
                                         "整份帳單沒有可擷取的費用列 (例如全部是已知不轉類型，如 OFFICIAL RECEIPT 付款收據)，不是擷取錯誤"),
+                                 no_penalty=True)]
+        elif is_origin_cert:
+            audit_issues = [dict(_issue(INFO, "total", "ORIGIN_CERT_NO_AUDIT",
+                                        "這是產地證清單，每筆各自的號碼不是帳單發票號碼，沒有對應總額可勾稽"),
                                  no_penalty=True)]
         if supplier_key in EXTRA_CHARGE_ID_SUPPLIERS:
             issues.extend(_check_extra_charges(group_rows, audit_passed=(
