@@ -3886,7 +3886,7 @@ def detect_ch05_usd(text: str) -> bool:
 
 _CH05U_F1_MAIN_RE = re.compile(
     r"^(?P<date>\d{4}/\d{1,2}/\d{1,2})\s+(?P<bl>\S+)\s+(?P<invno>\S+)\s+(?P<amount>[\d.]+)\s*"
-    r"(?:(?P<inline>\d{6,})\s+)?[A-Za-z][A-Za-z ]*$"
+    r"(?:(?P<inline>\d{6,})\s*)?[A-Za-z][A-Za-z /]*$"
 )
 
 
