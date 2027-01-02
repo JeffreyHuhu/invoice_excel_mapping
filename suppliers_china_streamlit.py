@@ -3921,7 +3921,9 @@ def _ch05u_f1_pdf_parse(text: str) -> Dict:
         amount = _ch25_num(m.group("amount"))
         if amount is None:
             continue
-        if m.group("inline"):
+        if m.group("mid"):
+            order_parts = [m.group("mid")]
+        elif m.group("inline"):
             order_parts = [m.group("inline")]
         else:
             order_parts = []
@@ -8125,10 +8127,37 @@ def _ch19_fmt_num(value) -> str:
 
 
 def _ch19_is_date_cell(value) -> bool:
-    """判斷儲存格是不是日期：真正的日期物件，或日期序列號 (number format 沒
-    套用到日期時，calamine 讀出來是 float，不是 datetime)。用來跳過表尾／
-    說明列 (例如「合计」「总计：」這些是字串)。"""
-    return value not in (None, "") and not isinstance(value, str)
+    """判斷儲存格是不是日期：真正的日期物件、日期序列號 (number format 沒
+    套用到日期時，calamine 讀出來是 float，不是 datetime)，或手動輸入的
+    「M月D日」文字 (少數列漏用日期格式，例如「12月23日」「2月12」，整列會
+    被誤判成表尾/說明列整筆漏抓，2027-01-02 使用者回報 CH19 低信心)。用來
+    跳過表尾／說明列 (例如「合计」「总计：」這些才是真的不是日期)。"""
+    if value in (None, ""):
+        return False
+    if isinstance(value, str):
+        return bool(_CH19_TEXT_DATE_RE.match(value.strip()))
+    return True
+
+
+_CH19_TEXT_DATE_RE = re.compile(r"^(\d{1,2})月(\d{1,2})日?$")
+
+
+def _ch19_text_date_to_str(text: str, rows: List[list], r: int, col_idx: Optional[int]) -> Optional[str]:
+    """「M月D日」文字日期沒有年份：用同一欄上下最近一列的真正日期物件
+    借用年份 (原始資料逐列遞增填寫，緊鄰列的年份可靠)。"""
+    m = _CH19_TEXT_DATE_RE.match(text.strip())
+    if not m or col_idx is None:
+        return None
+    month, day = int(m.group(1)), int(m.group(2))
+    year = None
+    for rr in list(range(r - 1, -1, -1)) + list(range(r + 1, len(rows))):
+        v = _ch26_cell(rows[rr], col_idx)
+        if hasattr(v, "year") and hasattr(v, "month") and hasattr(v, "day"):
+            year = v.year
+            break
+    if year is None:
+        return None
+    return _format_date_en(day, month, year)
 
 
 # ---- 格式 A 子表 1：收貨明細表 (每車 1 列運費；新版/舊版共用) ----------
@@ -8458,7 +8487,10 @@ def _ch19b_items(rows: List[list], h_idx: int, col: Dict[str, int],
             continue  # 表尾合計／稅金合計／空列：日期不是日期物件
         parts = [_ch26_cell(row, col.get(k)) for k in ("始發地", "目的地", "名稱", "柜型")]
         desc_tail = " ".join(str(p).strip() for p in parts if p not in (None, ""))
-        onboard = _ch26_date_to_str(date_val) or "N/A"
+        onboard = _ch26_date_to_str(date_val)
+        if onboard is None and isinstance(date_val, str):
+            onboard = _ch19_text_date_to_str(date_val, rows, r, col.get("日期"))
+        onboard = onboard or "N/A"
         box, pairs = _ch26_cell(row, col.get("箱數")), _ch26_cell(row, col.get("雙數"))
         volume = "N/A"
         if box not in (None, "") and pairs not in (None, ""):
@@ -8500,13 +8532,17 @@ def _ch19b_footer_total(rows: List[list], h_idx: int, value_col: int) -> Optiona
 
 # ---- 格式 C：安福 代垫出口账单 -----------------------------------------
 
-_CH19C_CONSIGNEE_RE = re.compile(r"客户名称[：:]\s*(.+)")
+_CH19C_CONSIGNEE_RE = re.compile(r"客户名称\s*[：:]\s*(.+)")
 
 
 def _ch19c_find_header(rows: List[list]) -> Optional[int]:
     for i, row in enumerate(rows[:5]):
         c0 = _ch26_cell(row, 0)
-        if isinstance(c0, str) and c0.strip() == "报关日期":
+        # 要有「操作费」欄才是這個舊版版型；新版只有一欄金額，見
+        # _ch19c2_find_header (2027-01-02 使用者回報 CH19 低信心：新版被這裡
+        # 誤判成舊版，欄位對不上)
+        if (isinstance(c0, str) and c0.strip() == "报关日期"
+                and any(isinstance(c, str) and c.strip() == "操作费" for c in (row or []))):
             return i
     return None
 
@@ -8563,9 +8599,93 @@ def _ch19c_total(rows: List[list], h_idx: int) -> Optional[float]:
     return None
 
 
+# ---- 格式 C 新版：安福 代垫出口账单 (只有一欄金額，費用種類寫在「备注」
+# 欄，沒有「操作费/入仓费/其他费用」三欄，表尾「合计：」欄位位置不固定，
+# 曾在第 1 欄，也曾在「报关单号」欄，要整列掃描才找得到；2027-01-02 使用者
+# 回報 CH19 低信心，原本被舊版 _ch19c_find_header 誤判成格式 C 舊版，欄位
+# 對不上導致 Description 錯誤、金額稽核抓不到總額) --------------------------
+
+def _ch19c2_find_header(rows: List[list]) -> Optional[int]:
+    for i, row in enumerate(rows[:6]):
+        c0 = _ch26_cell(row, 0)
+        if (isinstance(c0, str) and c0.strip() == "报关日期"
+                and not any(isinstance(c, str) and c.strip() == "操作费" for c in (row or []))):
+            return i
+    return None
+
+
+def _ch19c2_header_map(header_row: list) -> Dict[str, int]:
+    col: Dict[str, int] = {}
+    for j, cell in enumerate(header_row):
+        if not isinstance(cell, str):
+            continue
+        label = cell.strip()
+        if label == "报关日期":
+            col["date"] = j
+        elif label == "入仓仓库":
+            col["warehouse"] = j
+        elif label == "车牌号":
+            col["plate"] = j
+        elif label == "报关单号":
+            col["order_no"] = j
+        elif label.startswith("金额"):
+            col["amount"] = j
+        elif label == "备注":
+            col["remark"] = j
+    return col
+
+
+def _ch19c2_items(rows: List[list], h_idx: int, consignee: str, col: Dict[str, int],
+                   sheet_name: str) -> List[Dict]:
+    items: List[Dict] = []
+    for r in range(h_idx + 1, len(rows)):
+        row = rows[r]
+        if not row:
+            continue
+        if any(isinstance(c, str) and "合计" in c for c in row):
+            break  # 表尾合計列之後是落款/銀行資訊，不用再往下找
+        amount = _ch25_num(_ch26_cell(row, col.get("amount")))
+        if not amount:
+            continue  # 同一票多筆報關單號續列，沒有各自金額的列才是真的沒資料
+        # 用「有沒有金額」判斷資料列，不是「有沒有報關單號」：少數整筆費用
+        # (例如「空运港杂费」) 沒有對應單一報關單號，報關單號欄是空的，但
+        # 金額是真的要算進去 (2027-01-02 使用者回報 CH19 低信心：原本要求
+        # 報關單號才算資料列，漏掉這種整筆費用)
+        order_no = _ch26_cell(row, col.get("order_no"))
+        remark = _ch26_cell(row, col.get("remark"))
+        label = str(remark).strip() if remark not in (None, "") else "代垫费用"
+        warehouse = _ch26_cell(row, col.get("warehouse"))
+        plate = _ch26_cell(row, col.get("plate"))
+        date_val = _ch26_cell(row, col.get("date"))
+        desc_tail = " ".join(str(p).strip() for p in (warehouse, plate) if p not in (None, ""))
+        items.append({
+            "description": f"{label}（{desc_tail}）" if desc_tail else label,
+            "amount": round(amount, 2), "vat": None,
+            "consignee": consignee,
+            "order_no": str(order_no).strip() if order_no not in (None, "") else "N/A",
+            "onboard_date": _ch26_date_to_str(date_val) or "N/A",
+            "_vt_sheet": sheet_name,
+        })
+    return items
+
+
+def _ch19c2_total(rows: List[list], h_idx: int, amount_idx: Optional[int]) -> Optional[float]:
+    if amount_idx is None:
+        return None
+    for r in range(h_idx + 1, len(rows)):
+        row = rows[r]
+        if row and any(isinstance(c, str) and "合计" in c for c in row):
+            return _ch25_num(_ch26_cell(row, amount_idx))
+    return None
+
+
 # ---- 格式 D：安福 材料進口運輸費對賬單 ---------------------------------
 
 _CH19D_NONFEE = {"日期", "單據編號", "始發地", "目的地", "名稱", "備註", "20YZ"}
+# 「扣款」欄是從運費裡扣減的折讓，不是另一筆費用：欄位值要轉負數相減，
+# 不能當成正的費用欄重複加總一次 (運費本身已經是扣款前的全額，2027-01-02
+# 使用者回報 CH19 低信心：沒轉負號，總金額被多算 2 倍扣款金額)
+_CH19D_DEDUCT_LABELS = ("扣款", "扣除", "扣减", "扣減")
 
 
 def _ch19d_find_header(rows: List[list]) -> Optional[int]:
@@ -8603,6 +8723,10 @@ def _ch19d_items(rows: List[list], h_idx: int, col: Dict[str, int],
         row = rows[r]
         if not row:
             continue
+        c0 = _ch26_cell(row, 0)
+        if isinstance(c0, str) and c0.strip().startswith(("合計", "合计")):
+            break  # 合計列之後是下期預覽/草稿列 (單據編號可能還留著)，不算
+                   # 進這期帳單 (2027-01-02 使用者回報 CH19 低信心)
         order_no = _ch26_cell(row, col.get("單據編號"))
         if order_no in (None, ""):
             continue  # 表尾合計／頁尾計算區：單據編號是空的
@@ -8617,6 +8741,8 @@ def _ch19d_items(rows: List[list], h_idx: int, col: Dict[str, int],
         for idx, label in fees:
             amount = _ch25_num(_ch26_cell(row, idx))
             if amount:
+                if label in _CH19D_DEDUCT_LABELS:
+                    amount = -amount
                 items.append({"description": f"{label}（{desc_tail}）", "amount": round(amount, 2),
                                "vat": None, **common})
     if fees:
@@ -8672,6 +8798,14 @@ def parse_ch19_sheets(book) -> List[Dict]:
             if items:
                 groups.append({"header": _ch19_default_header(consignee), "items": items})
             continue
+        h = _ch19c2_find_header(rows)
+        if h is not None:
+            consignee = _ch19c_consignee(rows)
+            col = _ch19c2_header_map(rows[h])
+            items = _ch19c2_items(rows, h, consignee, col, name)
+            if items:
+                groups.append({"header": _ch19_default_header(consignee), "items": items})
+            continue
         h = _ch19d_find_header(rows)
         if h is not None:
             col, fees = _ch19d_header_map(rows[h])
@@ -8717,6 +8851,13 @@ def ch19_sheet_totals(book) -> List[Dict]:
         h = _ch19c_find_header(rows)
         if h is not None:
             total = _ch19c_total(rows, h)
+            if total:
+                entries.append({"invoice_no": "N/A", "sheet": name, "total": round(total, 2)})
+            continue
+        h = _ch19c2_find_header(rows)
+        if h is not None:
+            col = _ch19c2_header_map(rows[h])
+            total = _ch19c2_total(rows, h, col.get("amount"))
             if total:
                 entries.append({"invoice_no": "N/A", "sheet": name, "total": round(total, 2)})
             continue
