@@ -778,15 +778,28 @@ _CH11_NUM = r"[\d,]+(?:\.\d+)?"
 # 當一個品項抓 (2026-12-27 樣本：5589/5618 系列常見小票，漏抓會讓金額勾稽
 # 對不上)。兩種格式合併成一個 regex，用 finditer 照原文順序一次抓完。
 _CH11_ITEM_RE = re.compile(
-    r"^(?:SUM|\d+)\s+(?P<desc>.+?)\s+" + _CH11_NUM + r"\s+\S+\s+CNY\s+" + _CH11_NUM +
+    # 幣別欄通常是 CNY，但同一張發票裡「提單費」這類品項可能分兩列分別用
+    # USD、CNY 計價 (兩列 Description 相同，USD 列會標示匯率換算出的 CNY
+    # 金額)，幣別欄原本寫死 CNY 漏抓 USD 列 (2026-12-27 樣本確認)，改成任何
+    # 幣別代碼都接受，最後一欄一律已經是換算後的 CNY 金額。
+    r"^(?:SUM|\d+)\s+(?P<desc>.+?)\s+" + _CH11_NUM + r"\s+\S+\s+\S+\s+" + _CH11_NUM +
     r"\s+" + _CH11_NUM + r"\s+(?P<amt>" + _CH11_NUM + r")\s*$"
+    # 多品項發票常在每一筆品項下一行各自印一行「6% VAT 金額」(該品項自己的
+    # 稅額，符合 VAT 規則分類 1)，不是只有最後一行合計稅額 (2026-12-27 樣本
+    # 5548504769/5548621033/5548664659 確認：漏抓其餘品項的稅額列，只抓到
+    # 第一筆，金額勾稽對不上)。比對得到就把稅額直接掛在這個品項上。描述太長
+    # 換行時 (例如 "Origin Terminal Handling" + 下一行 "Charge") 這一行也可能
+    # 夾在中間，用跟最低消費格式同樣的續行容錯略過它。
+    r"(?:\n(?:(?!6%)\S.*\n)?6%\s*(?:值|VAT)\s*(?P<itemvat>" + _CH11_NUM + r")\s*$)?"
     r"|^(?:SUM|\d+)\s+(?P<desc2>.+?)\s+" + _CH11_NUM + r"\s+\S+\s+" + _CH11_NUM + r"\s*\n"
     # 描述太長會換到下一行 (例如 "Terminal Handling Charge -\nOrigin")，這一行
     # 不是 "Min." 開頭時當續行跳過，再接去找 "Min. Quantity Price" 那行。
     r"(?:(?!Min\.)\S.*\n)?"
     r"Min\.\s*Quantity\s*Price\s+" + _CH11_NUM + r"\s+CNY\s+(?P<amt2>" + _CH11_NUM + r")\s*$",
     re.MULTILINE)
-_CH11_VAT_RE = re.compile(r"^6%\s*值\s*(" + _CH11_NUM + r")\s*$", re.MULTILINE)
+# VAT 小計有兩種標籤：中文「6%值」，或英文「6% VAT」(2026-12-27 樣本確認，
+# 同一家供應商兩種版面混用，沒有規律可分辨哪種樣式對應哪種發票版型)。
+_CH11_VAT_RE = re.compile(r"^6%\s*(?:值|VAT)\s*(" + _CH11_NUM + r")\s*$", re.MULTILINE)
 _CH11_PKG_RE = re.compile(
     r"Total Packages:\s*(\S+)\s+Weight\s*:\s*(\S+)\s+Volume\s*:\s*(\S+)")
 _CH11_CONTAINER_RE = re.compile(r"\b([A-Z]{4}\d{7})\b")
@@ -844,18 +857,33 @@ def parse_ch11(text: str) -> Dict:
             overrides["arrive_date"] = _format_date_en_from_month_name(
                 *re.match(r"(\d{1,2})-([A-Za-z]{3})-(\d{4})", route_m.group("eta")).groups())
 
-        for item_m in _CH11_ITEM_RE.finditer(block):
+        # 單一品項的發票，既有正確答案習慣把稅額另外獨立一列「6% 增值税」
+        # (VAT 規則分類 2)，不要因為那一行剛好緊接在品項下面就併進品項欄。
+        # 真的有「每個品項各自一行稅額」(分類 1) 的只有多品項發票，這時才把
+        # itemvat 掛到對應品項上 (2026-12-27 樣本 5548504769 等確認)。
+        item_matches = list(_CH11_ITEM_RE.finditer(block))
+        multi_item = len(item_matches) > 1
+        has_item_vat = False
+        for item_m in item_matches:
             desc = (item_m.group("desc") or item_m.group("desc2")).strip()
             desc = _CH11_KNOWN_DESC.get(desc, desc)
             amt = (item_m.group("amt") or item_m.group("amt2")).replace(",", "")
-            item = {"description": desc, "amount": float(amt), "vat": None}
+            item_vat = item_m.group("itemvat") if multi_item else None
+            if item_vat is not None:
+                has_item_vat = True
+            item = {"description": desc, "amount": float(amt),
+                    "vat": float(item_vat.replace(",", "")) if item_vat is not None else None}
             item.update(overrides)
             items.append(item)
-        vat_m = _CH11_VAT_RE.search(block)
-        if vat_m:
-            item = {"description": "6% 增值税", "amount": None, "vat": float(vat_m.group(1).replace(",", ""))}
-            item.update(overrides)
-            items.append(item)
+        # 每個品項已經各自帶到自己的稅額時 (has_item_vat)，不要再另外加一筆
+        # 「6% 增值税」彙總列，否則第一筆品項的稅額會算兩次 (見上面 itemvat
+        # 說明)。只有完全沒有品項稅額、只印一行合計稅額時才用這個備援。
+        if not has_item_vat:
+            vat_m = _CH11_VAT_RE.search(block)
+            if vat_m:
+                item = {"description": "6% 增值税", "amount": None, "vat": float(vat_m.group(1).replace(",", ""))}
+                item.update(overrides)
+                items.append(item)
 
     return {"header": header, "items": items or [{"description": None, "amount": None, "vat": None}]}
 
@@ -884,7 +912,13 @@ _CH11_FMTC_DATE_RE = re.compile(r"Invoice Date\s+([A-Za-z]+)\s+(\d{1,2}),\s*(\d{
 _CH11_FMTC_ITEM_RE = re.compile(
     r"^(?P<desc>[A-Za-z][A-Za-z0-9 \-/]*?)\s+" + _CH11_NUM + r"\s+\S+\s+" + _CH11_NUM +
     r"\s+CNY\s+(?P<amt>" + _CH11_NUM + r")\s+CN VAT\s+\d+%\s+\d+\s+(?P<vat>" + _CH11_NUM + r")\s+" +
-    _CH11_NUM + r"\s*$",
+    _CH11_NUM + r"\s*$"
+    # 格式 C 也有最低消費兩行格式：這一行沒有單價/CNY/金額，直接接「CN VAT」
+    # 稅額，實際金額改在下一行「Min. Quantity Price」印出 (2026-12-27 樣本
+    # 7006546758 確認：漏抓這兩個品項，金額勾稽對不上)。
+    r"|^(?P<desc2>[A-Za-z][A-Za-z0-9 \-/]*?)\s+" + _CH11_NUM + r"\s+\S+\s+CN VAT\s+\d+%\s+\d+\s+" +
+    r"(?P<vat2>" + _CH11_NUM + r")\s*\n"
+    r"Min\.\s*Quantity\s*Price\s+" + _CH11_NUM + r"\s+CNY\s+(?P<amt2>" + _CH11_NUM + r")\s*$",
     re.MULTILINE)
 _CH11_FMTC_HEADER_NA_FIELDS = (
     "order_no", "mbl_no", "shipper", "bl_no", "port_of_loading", "port_of_discharge",
@@ -908,11 +942,10 @@ def _parse_ch11_format_c(text: str) -> Dict:
 
     items: List[Dict] = []
     for item_m in _CH11_FMTC_ITEM_RE.finditer(text):
-        items.append({
-            "description": item_m.group("desc").strip(),
-            "amount": float(item_m.group("amt").replace(",", "")),
-            "vat": float(item_m.group("vat").replace(",", "")),
-        })
+        desc = (item_m.group("desc") or item_m.group("desc2")).strip()
+        amt = (item_m.group("amt") or item_m.group("amt2")).replace(",", "")
+        vat = (item_m.group("vat") or item_m.group("vat2")).replace(",", "")
+        items.append({"description": desc, "amount": float(amt), "vat": float(vat)})
     return {"header": header, "items": items or [{"description": None, "amount": None, "vat": None}]}
 
 
@@ -934,9 +967,23 @@ def _ch11_pages(pdf_path: str) -> List[str]:
     page_text 說明)，要先把同一張發票的頁面接成一段，parse_ch11() 才不會把
     下一張發票的費用明細誤併進這一張，也不會漏算。絕大多數檔案只有一張
     發票 (標頭只出現 1 次，或出現 2 次但號碼相同)，這種情況維持原本行為，
-    整份文字當一頁回傳。"""
+    整份文字當一頁回傳。
+
+    使用者掃描檔還會把同一張發票的同一實體頁重複掃兩次 (逐字一模一樣，
+    2026-12-27 樣本 5547645511 確認：3 頁裡前 2 頁內容完全相同)。這種重複頁
+    的「INVOICE 號碼」不會變，會被當成同一張發票的續頁併在一起，導致整段
+    文字 (含費用明細) 重複一次、品項被算兩次。先丟掉逐字重複的實體頁，
+    再做上面的標頭切分。"""
     pages = extract_pages_from_pdf(pdf_path)
-    full = "\n".join(pages)
+    deduped_pages: List[str] = []
+    seen_pages: set = set()
+    for p in pages:
+        norm = p.strip()
+        if norm in seen_pages:
+            continue
+        seen_pages.add(norm)
+        deduped_pages.append(p)
+    full = "\n".join(deduped_pages)
     starts = list(_CH11_INVOICE_HEAD_RE.finditer(full))
     if len(starts) <= 1:
         return [full]
