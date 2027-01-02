@@ -1593,9 +1593,15 @@ def _ch23_totals(book) -> List[Dict]:
         if not items or total is None:
             continue
         invoice_nos = {it["invoice_no"] for it in items}
-        if len(invoice_nos) != 1:
-            continue  # 同一張工作表混了好幾個發票號碼，沒有單一發票可對應合計欄 (見上方說明)
-        entries.append({"invoice_no": next(iter(invoice_nos)), "sheet": name, "total": total})
+        if len(invoice_nos) == 1:
+            entries.append({"invoice_no": next(iter(invoice_nos)), "sheet": name, "total": total})
+        else:
+            # 同一張工作表混了好幾個發票號碼 (例如「服務費」「快遞費」各廠別
+            # 各一筆)，原帳單只印這張表的合計，沒有單一發票的小計。不傳
+            # invoice_no，改用 audit_invoice_totals() 的整張工作表勾稽
+            # (whole_by_sheet)：涵蓋這張表全部發票一起比對合計，一樣能驗證
+            # 到金額，不用強制判定「沒有總額可勾稽」(2027-01-02)。
+            entries.append({"sheet": name, "total": total})
     return entries
 
 
