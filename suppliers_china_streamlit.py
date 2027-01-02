@@ -3885,7 +3885,7 @@ def detect_ch05_usd(text: str) -> bool:
 # --- 格式 1「請款明細匯總表」：PDF (一頁多列) ----------------------------
 
 _CH05U_F1_MAIN_RE = re.compile(
-    r"^(?P<date>\d{4}/\d{1,2}/\d{1,2})\s+(?P<bl>\S+)\s+(?P<invno>\S+)\s+(?P<amount>[\d.]+)\s+"
+    r"^(?P<date>\d{4}/\d{1,2}/\d{1,2})\s+(?P<bl>\S+)\s+(?P<invno>\S+)\s+(?P<amount>[\d.]+)\s*"
     r"(?:(?P<inline>\d{6,})\s+)?[A-Za-z][A-Za-z ]*$"
 )
 
@@ -4164,9 +4164,43 @@ def _ch05u_f1_excel_sheet(name: str, rows: List[list]) -> List[Dict]:
             bl_no=str(bl).strip() if bl not in (None, "") else "N/A",
         )
         groups.append({"header": header, "items": [
-            {"description": "發票金額", "amount": round(amount, 2), "vat": None}
+            {"description": "發票金額", "amount": round(amount, 2), "vat": None,
+             "_vt_sheet": name}
         ]})
     return groups
+
+
+def _ch05u_f1_sheet_total(rows: List[list]) -> Optional[float]:
+    """表尾「TOTAL:」是這張工作表好幾張發票的發票金額加總 (跟
+    _ch05u_f1_excel_sheet() 用同一個表頭抓「發票金額」那一欄)。"""
+    header_idx = None
+    cols = None
+    for i, row in enumerate(rows):
+        found = _ch05u_f1_header_cols(row)
+        if found:
+            header_idx, cols = i, found
+            break
+    if cols is None or "amount" not in cols:
+        return None
+    for row in rows[header_idx + 1:]:
+        if not row:
+            continue
+        if any(isinstance(c, str) and "TOTAL" in c.upper() for c in row):
+            return _ch25_num(_ch26_cell(row, cols["amount"]))
+    return None
+
+
+def _ch05u_f1_sheet_totals(book) -> List[Dict]:
+    """格式 1 (請款明細匯總表 Excel) 沒有單張發票各自的合計列，只有整張
+    工作表 (好幾張發票) 的 TOTAL:，所以用 _vt_sheet 標記比對「整張工作表」
+    的加總 (見 audit_invoice_totals() 的 whole_by_sheet)，不是逐張發票勾稽
+    (2027-01-02 修正「格式1完全沒有總額可勾稽」，一律判「低」)。"""
+    entries = []
+    for name, rows in book.sheets:
+        total = _ch05u_f1_sheet_total(rows)
+        if total is not None:
+            entries.append({"invoice_no": None, "sheet": name, "total": total})
+    return entries
 
 
 # --- 格式 3「STATEMENT + INVOICE」工作表成對出現：Excel --------------------
@@ -4397,11 +4431,9 @@ def parse_ch05_usd_sheets(book) -> List[Dict]:
 
 
 def _ch05u_sheet_totals(book) -> List[Dict]:
-    # 格式 1 (請款明細匯總表 Excel) 沒有獨立的合計列可以逐張發票勾稽 (表尾
-    # 合計是「整張工作表好幾張發票」的加總，不是單張發票的總額)，暫不稽核。
     if any(_ch05u_f3_sheet_kind(rows) == "statement" for _, rows in book.sheets):
         return _ch05u_f3_sheet_totals(book)
-    return []
+    return _ch05u_f1_sheet_totals(book)
 
 
 register_supplier(
