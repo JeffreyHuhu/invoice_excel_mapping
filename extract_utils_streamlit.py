@@ -3973,10 +3973,24 @@ def audit_invoice_totals(
                                                    final_tolerance=tol, net_tolerance=tol))
             return results
         if (invoice_total is not None or grand_total is not None or final_total is not None) and rows:
+            # 整份 PDF 只印一個表尾總額，但 rows 裡其實有好幾張不同發票號碼
+            # (例如 CH05_USD「請款明細匯總表」一頁列多張發票)：這個總額是
+            # 「整份文件」的總額，不是任何單一張發票自己的總額，所以每一張
+            # 發票都套用同一份「整份文件勾不勾得起來」的結果 (跟 Excel
+            # sheet_totals 的 whole 同一套邏輯)，而不是只配給剛好排在 rows
+            # 第一筆的那張發票、其餘永遠查不到總額 (2027-01-02 使用者回報
+            # CH05_USD 多票 PDF 除了第一張，其餘都是 NO_TOTAL_AUDIT)。
             tol = _tolerance_of(text)
-            results.append(_build_result(rows, invoice_total, grand_total, final_total,
-                                         vat_total=vat_total, grand_tolerance=tol,
-                                         final_tolerance=tol, net_tolerance=tol))
+            whole = _build_result(rows, invoice_total, grand_total, final_total,
+                                   vat_total=vat_total, grand_tolerance=tol,
+                                   final_tolerance=tol, net_tolerance=tol)
+            for group_rows in _group_rows_by_invoice(rows, supplier_key).values():
+                if not group_rows:
+                    continue
+                r = dict(whole)
+                r["invoice_no"] = group_rows[0].get("invoice_no", NA)
+                r["order_no"] = group_rows[0].get("order_no")
+                results.append(r)
     return results
 
 
