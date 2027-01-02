@@ -4192,14 +4192,28 @@ def _ch05u_f3_invoice_meta(rows: List[list]):
                 nxt = row[i + 1] if i + 1 < len(row) else None
                 if isinstance(nxt, str) and nxt.strip():
                     invoice_no = nxt.strip()
+            elif invoice_no == "N/A" and cell.strip().upper() == "A/C:":
+                # 有些月份用「A/C:」標籤放發票號碼，不是銀行帳戶 (STATEMENT
+                # 工作表的 A/C: 本身是空的，只有 INVOICE 工作表才有值)
+                # (2027-01-02 樣本「2026.07 華泓進口運輸賬單」INV1~INV5)
+                nxt = row[i + 1] if i + 1 < len(row) else None
+                if isinstance(nxt, str) and nxt.strip():
+                    invoice_no = nxt.strip()
             m2 = re.search(r"Date:\s*(\d{4})\.(\d{1,2})\.(\d{1,2})", cell)
             if m2:
                 invoice_date = _format_date_en(m2.group(3), m2.group(2), m2.group(1))
             elif re.fullmatch(r"Date:\s*", cell, re.I):
+                # 標籤跟值分開兩個儲存格，值可能是文字 "2026.07.20" 也可能
+                # calamine 直接給日期物件 (2027-01-02 樣本同上 INV4/INV5)
                 nxt = row[i + 1] if i + 1 < len(row) else None
-                m3 = re.match(r"(\d{4})\.(\d{1,2})\.(\d{1,2})", nxt.strip()) if isinstance(nxt, str) else None
-                if m3:
-                    invoice_date = _format_date_en(m3.group(3), m3.group(2), m3.group(1))
+                if isinstance(nxt, str):
+                    m3 = re.match(r"(\d{4})\.(\d{1,2})\.(\d{1,2})", nxt.strip())
+                    if m3:
+                        invoice_date = _format_date_en(m3.group(3), m3.group(2), m3.group(1))
+                else:
+                    parsed = _ch0102_date(nxt)
+                    if parsed:
+                        invoice_date = parsed
     return invoice_no, invoice_date
 
 
@@ -4285,12 +4299,24 @@ _CH05U_F3_TOTAL_RE = re.compile(r"TOTAL BALANCE DUE TO\s*(?:[A-Z]{3})?\s*:?\s*\|
 
 
 def _ch05u_f3_statement_total(rows: List[list]) -> Optional[float]:
+    # OCEAN FREIGHT/LOCAL CHARGES 兩欄並存時，合計列同時有三個數字 (OCEAN
+    # 小計、LOCAL 小計、D/R Amount 總計)；一定要照表頭欄位對應取 D/R Amount
+    # 那一欄，不能抓列裡「第一個數字」(那是 OCEAN 小計，不是總額) (2027-01-02
+    # 樣本「2026.05/06/07 華泓進口運輸賬單」2150/2151/2260 工作表，總額被
+    # 誤讀成 OCEAN FREIGHT 小計，金額稽核整批 TOTAL_NET_MISMATCH)。
+    _header_idx, cols = _ch05u_f3_header_row(rows)
+    idx = {name: i for i, name in enumerate(cols) if name} if cols else {}
+    total_col = idx.get("D/R Amount", idx.get("Amount"))
     for row in rows:
         cells = [str(c).strip() for c in row if c not in (None, "")]
         if not cells:
             continue
         joined = " | ".join(cells)
         if "TOTAL BALANCE DUE" in joined.upper():
+            if total_col is not None:
+                num = _ch25_num(_ch26_cell(row, total_col))
+                if num is not None:
+                    return num
             m = _CH05U_F3_TOTAL_RE.search(joined)
             if m:
                 return _ch25_num(m.group(1))
